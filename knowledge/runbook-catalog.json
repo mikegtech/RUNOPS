@@ -1,0 +1,17 @@
+{
+  "targetClass": "dedicated-agentcore-runtime",
+  "runbooks": [
+    {
+      "topic": "runtime-degradation",
+      "revision": "runtime-degradation-r1",
+      "reviewStatus": "draft",
+      "path": "runbooks/runtime-degradation.md"
+    },
+    {
+      "topic": "verification-gap",
+      "revision": "verification-gap-r1",
+      "reviewStatus": "draft",
+      "path": "runbooks/verification-gap.md"
+    }
+  ]
+}

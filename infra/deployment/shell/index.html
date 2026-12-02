@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="runops-showcase" content="public">
+    <meta name="description" content="Explore a synthetic agent operations incident in RUNOPS.">
+    <title>RUNOPS · Agent operations showcase</title>
+    <link rel="stylesheet" href="/assets/showcase.css">
+    <script src="/assets/showcase.js" defer></script>
+  </head>
+  <body>
+    <header class="site-header">
+      <a class="wordmark" href="/">RUNOPS</a>
+      <button type="button" class="menu" aria-expanded="false" aria-controls="navigation"
+        data-showcase-menu>Menu</button>
+      <nav id="navigation" aria-label="Showcase" data-showcase-navigation>
+        <a href="/">Overview</a>
+        <a href="/demo/incident" data-showcase-incident-link>Investigation</a>
+      </nav>
+      <button type="button" class="assistant-toggle" data-showcase-assistant-open>Assistant</button>
+    </header>
+    <main>
+      <section aria-labelledby="title">
+        <p class="eyebrow">RUNOPS public showcase</p>
+        <h1 id="title">Agent operations</h1>
+        <p class="intro">Follow a synthetic incident from a runtime alert to an operator decision.</p>
+      </section>
+      <section class="card" data-showcase-investigation aria-labelledby="incident-title">
+        <p class="eyebrow">Simulated</p>
+        <h2 id="incident-title">Runtime latency rises after a release</h2>
+        <p>Walk through a registry lookup, a runtime signal, and a runbook recommendation using fictional data.</p>
+        <button type="button" class="primary" data-showcase-run>Run simulated investigation</button>
+        <ol aria-live="polite" data-showcase-result hidden>
+          <li>Registry · The demo runtime is associated with release 2.4.</li>
+          <li>Signals · The demo trace shows rising latency after that release.</li>
+          <li>Runbook · Hold further rollout and review the timeout change with an operator.</li>
+        </ol>
+      </section>
+      <section class="evidence" aria-labelledby="evidence-title">
+        <h2 id="evidence-title">Evidence</h2>
+        <dl>
+          <div><dt>Recorded</dt><dd>No approved AWS receipts are published in this release.</dd></div>
+          <div><dt>Simulated</dt><dd>The investigation uses a fictional incident.</dd></div>
+          <div><dt>Live</dt><dd>Disabled in the public showcase.</dd></div>
+        </dl>
+      </section>
+    </main>
+    <dialog aria-labelledby="assistant-title" data-showcase-assistant>
+      <header><h2 id="assistant-title">Showcase assistant</h2>
+        <button type="button" data-showcase-assistant-close>Close</button>
+      </header>
+      <p>This simulated assistant can explain the showcase scenario.</p>
+      <button type="button" data-showcase-assistant-preset>Summarize this incident</button>
+      <p data-showcase-assistant-reply aria-live="polite" hidden>
+        Latency increased after the fictional release. The runbook suggests holding rollout while an operator reviews the change.
+      </p>
+    </dialog>
+  </body>
+</html>
