@@ -1,10 +1,10 @@
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { StartInvestigation } from '../../../packages/contracts/src/index.js';
-import { json, object } from './aws-http.js';
+import { json, object, signedRequest } from './aws-http.js';
 import { createBmaProvider, investigationPrompt, type BmaTurn } from './bma.js';
-import { loadBmaConfig, validateScenario, type BmaConfig } from './bma-config.js';
+import { connectorLabel, loadBmaConfig, mantle, region, validateScenario, type BmaConfig } from './bma-config.js';
 import { collectEvidence, readDecision, readTurn } from './evidence.js';
 import { loadGatewayTargetPin, verifyGatewayConfiguration } from './gateway.js';
 import { normalPolicyCases } from './policy-boundaries.js';
@@ -34,7 +34,7 @@ function privateTurnReceipt(turn: BmaTurn, input: StartInvestigation, config: Bm
 
 async function main() {
   const [approval, action, receiptName] = process.argv.slice(2);
-  if (approval !== '--approved-live-run' || (action !== 'integrated' && action !== 'policy') ||
+  if (approval !== '--approved-live-run' || (action !== 'prepare' && action !== 'integrated' && action !== 'policy') ||
       !receiptName || !/^[a-z0-9_-]{1,64}$/.test(receiptName)) {
     throw new Error('Configure an approved private lab run and a unique receipt name.');
   }
@@ -55,11 +55,32 @@ async function main() {
     writeFile(`${prefix}-${suffix}.json`, JSON.stringify(body), { flag: 'wx', mode: 0o600 });
 
   await verifyGatewayConfiguration(config, loadGatewayTargetPin(process.env, config));
-  await save('started', { action, at: new Date().toISOString() });
+  const request = signedRequest('bedrock-mantle', region);
   let count = 0;
   const provider = createBmaProvider(config, receipt =>
-    save(receipt.turnId ? `turn-${++count}` : 'session', receipt));
-  const sessionId = await provider.open(input);
+    save(receipt.turnId ? `turn-${++count}` : 'session', receipt), request);
+  if (action === 'prepare') {
+    await save('prepared', { at: new Date().toISOString() });
+    await provider.open(input);
+    console.log(JSON.stringify({ stage: 'session-configured', normalConfiguration: true }));
+    return;
+  }
+
+  const previous = object(JSON.parse(await readFile(`${prefix}-session.json`, 'utf8')));
+  const sessionId = previous?.sessionId;
+  if (typeof sessionId !== 'string' || previous?.investigationId !== input.investigationId ||
+      previous.targetRef !== input.targetRef) throw new Error('The private session binding changed.');
+  const url = new URL(`/openai/v1/agents/sessions/${encodeURIComponent(sessionId)}`, mantle);
+  const session = object(await (await request('GET', url)).json());
+  const agent = object(session?.agent);
+  const tools = agent?.tools;
+  const connector = Array.isArray(tools) && tools.length === 1 ? object(tools[0]) : undefined;
+  if (session?.id !== sessionId || session.status !== 'idle' || session.role_arn !== config.sessionRoleArn ||
+      object(session.environment)?.runtime_arn !== config.runtimeArn || agent?.model !== 'openai.gpt-5.6-luna' ||
+      connector?.server_label !== connectorLabel || connector.type !== 'mcp' || connector.connector_id !== config.gatewayArn) {
+    throw new Error('The managed session failed scoped read-back.');
+  }
+  await save('started', { action, at: new Date().toISOString() });
 
   if (action === 'integrated') {
     const prompt = [
