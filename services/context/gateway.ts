@@ -7,8 +7,10 @@ import type {
 import type { EvidenceRef } from '../../packages/contracts/src/index.js';
 
 type Scope = Pick<RegistryResult, 'investigationId' | 'targetRef'>;
-type ScopedSession = Scope & {
+type AuthorizedScope = Scope & {
+  operatorRef: string;
   privateSessionRef: string;
+  startsAtMs: number;
   expiresAtMs: number;
 };
 
@@ -21,6 +23,7 @@ type EvidenceEntry = Scope & {
   observation: RegistryObservation | RuntimeSignalsObservation | RunbookObservation;
   tool: (typeof contextTools)[keyof typeof contextTools];
   gatewayRequestId: string;
+  operatorRef: string;
   privateSessionRef: string;
   privateReceipt: unknown;
 };
@@ -31,8 +34,8 @@ type GatewayDependencies = {
   gatewayId: string;
   targetId: string;
   targetName: string;
-  // Only trusted transport metadata reaches the verifier. A tool argument is never a session grant.
-  verifySession: (metadata: GatewayMetadata) => Promise<ScopedSession | null>;
+  // Resolve scope from trusted ingress or the fixed lab lease. Tool arguments provide no authorization.
+  authorizeScope: (metadata: GatewayMetadata) => Promise<AuthorizedScope | null>;
   inspectRegistry: (scope: Scope) => Promise<ReadResult<RegistryObservation>>;
   readRuntimeSignals: (scope: Scope) => Promise<ReadResult<RuntimeSignalsObservation>>;
   readApprovedRunbook: (
@@ -92,19 +95,23 @@ export function createGatewayHandler(dependencies: GatewayDependencies) {
       throw new Error('ACCESS_DENIED');
     }
 
-    let session: ScopedSession | null;
+    let authorized: AuthorizedScope | null;
     try {
-      session = await dependencies.verifySession(metadata);
+      authorized = await dependencies.authorizeScope(metadata);
     } catch {
       throw new Error('ACCESS_DENIED');
     }
-    if (!session || session.investigationId !== args.investigationId ||
-        !session.targetRef || !session.privateSessionRef || !(session.expiresAtMs > Date.now())) {
+    const now = Date.now();
+    if (!authorized || authorized.investigationId !== args.investigationId ||
+        !authorized.targetRef || !authorized.operatorRef || !authorized.privateSessionRef ||
+        !Number.isSafeInteger(authorized.startsAtMs) || !Number.isSafeInteger(authorized.expiresAtMs) ||
+        authorized.startsAtMs > now || now >= authorized.expiresAtMs) {
       throw new Error('ACCESS_DENIED');
     }
-    const scope: Scope = { investigationId: session.investigationId, targetRef: session.targetRef };
+    const scope: Scope = { investigationId: authorized.investigationId, targetRef: authorized.targetRef };
     const ledgerScope = {
-      ...scope, tool, gatewayRequestId: requestId, privateSessionRef: session.privateSessionRef,
+      ...scope, tool, gatewayRequestId: requestId,
+      operatorRef: authorized.operatorRef, privateSessionRef: authorized.privateSessionRef,
     };
     const unavailable = (reason: ContextUnavailableReason) => (
       { ...scope, status: 'unavailable' as const, reason }

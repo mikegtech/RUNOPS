@@ -1,6 +1,6 @@
 # Context Gateway tools
 
-The BMA supervisor calls these read tools over AgentCore Gateway using the separate supervisor identity. The context service checks that the authenticated session is assigned to the investigation and that the investigation can read its server-bound target. `investigationId` is a correlation value. A caller cannot select an AWS resource, change a query, or use the ID as authorization. Deny unauthorized or invalid calls before any source read, without confirming the existence of an investigation. Deployment requires a verified identity and investigation binding across the actual MCP transport.
+The BMA supervisor calls these read tools over AgentCore Gateway using the dedicated Supervisor identity. In the lab, Context authorizes reads for the one investigation and target in its active operator-approved lease. `investigationId` is a correlation value. Provider resources and queries come from trusted server configuration. Invalid or unauthorized calls receive `ACCESS_DENIED` before any source read.
 
 | Tool | Accepted arguments | Read scope |
 | --- | --- | --- |
@@ -14,7 +14,17 @@ Each tool accepts a JSON object with exactly the listed fields and string values
 
 The dedicated read Gateway authenticates AWS IAM and limits inbound invocation to the dedicated Supervisor session role. Its execution role can invoke the exact Context Lambda and no other target. Restrict Lambda invocation to that Gateway execution role and bind the role's trust to the dedicated Gateway. The Lambda checks the Gateway ID, target ID and exact tool name in AWS client context. The application tools are the only target catalog entries. The [Lambda handler](gateway.ts) enforces this boundary locally and expects the scope and ledger to be wired by the deployment. [IAM inbound authorization](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-inbound-auth.html) · [Lambda metadata](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-add-target-lambda.html)
 
-For one lab run, the server verifies a prebound investigation and opaque target with a short expiry. The binding is installed for one fresh Supervisor session using trusted deployment configuration. Keep the role, Gateway, target and session references in an owner-only ignored handoff. The Native app correlates the tool's investigation parameter with the server binding. A different investigation or expired binding fails before a provider read. Gateway client metadata identifies the integration path. Outside the single-investigation lab, establish and verify a trusted per-session binding before accepting additional investigations.
+For each lab run, the operator installs one lease using trusted deployment configuration after verifying the authorized operator, investigation, target, and fresh Supervisor BMA session. The [private trial handler](lab.ts) requires one flat JSON object in `RUNOPS_CONTEXT_BINDING_JSON` with exactly these fields.
+
+| Fields | Required values |
+| --- | --- |
+| `mode` | `single-investigation-lab` |
+| `operatorRef`, `investigationId`, `targetRef`, `privateSessionRef`, `gatewayId`, `targetId`, `targetName` | Exact references from the trusted handoff, each 1–128 ASCII letters, digits, underscores, or hyphens |
+| `startsAtMs`, `expiresAtMs` | Integer UTC epoch milliseconds with an inclusive start, exclusive expiry, and a maximum ten-minute window |
+
+The handler denies absent, malformed, inactive, or multiple-lease configurations, including duplicate fields, before binding any source reader. It checks the active window and exact investigation on each call, including in a warm Lambda. Regenerate older leases with the full set of fields. Keep the role, Gateway, target, operator, and session references in an owner-only ignored handoff. Gateway client metadata verifies the integration path and tool. `privateSessionRef` supplies audit correlation for the session the operator bound. The deployment operator must keep one lease invocable across reachable Lambda versions and aliases. Retire the previous binding and drain its outstanding requests before enabling another lease.
+
+Before enabling concurrent investigations, the trusted ingress must authenticate the actual operator and BMA session on every tool call. Context must verify the issuer, audience, integrity, and freshness of the ingress credential or assertion, and check one active server-side grant for that exact operator, BMA session, investigation, target, and permitted reads. Check expiry and revocation before each provider read. Deny missing, ambiguous, or mismatched grants. A prompt value, tool argument, or Gateway route identifier alone cannot establish the caller's session. The lab uses the dedicated IAM ingress and the single static lease described above.
 
 Supervisor owns the dedicated read Gateway and its execution role. Context owns the Lambda handler and target tool definitions. Infra supplies the independently deployed dedicated test Runtime and confirmed metric dimensions privately. Governance verifies that the exact auto-detected record points to that Runtime. Publish only the observed provider, record type, Runtime class, owner match, provenance class, discoverability and eligibility.
 
@@ -22,7 +32,7 @@ For staging, exchange the following through ignored handoffs with owner-only dir
 
 | Lane | Private handoff |
 | --- | --- |
-| Supervisor | Gateway ID, exact dedicated session role, target name, target ID when attached, and approved investigation ID, opaque target reference and expiry for one run |
+| Supervisor | Gateway ID, exact dedicated session role, target name and ID, and the approved operator, BMA session, investigation, opaque target, start, and expiry for one run |
 | Infra | Test Runtime ARN, owner and Region, endpoint, approved metric dimensions, and the scoped identity for reads |
 | Governance and Context | Registry ARN and short record ID matched against the exact Infra Runtime ARN |
 | Context | Exact catalog names and private evidence-ledger lookup for the authorized investigation, plus the approved knowledge source commit and revision when available |
@@ -33,7 +43,7 @@ The [preflight report](preflight.md) records which tools completed a live read. 
 
 The [TypeScript contract](contract.ts) defines the tool responses. A successful read returns `status: "observed"`, `investigationId`, `targetRef`, one shared `EvidenceRef`, and the sanitized, source-specific `observation`. An authorized but unavailable result returns `status: "unavailable"`, the same two scope fields, and a fixed reason code. It has no evidence ID.
 
-The context backend assigns the opaque evidence ID after a scoped read. Before releasing it, the backend records the ID alongside the authenticated investigation and target binding, evidence source, exact operation, timestamp, sanitized observation, and private provider receipt where available. The knowledge ledger entry includes the reviewed source commit and catalog revision. Only the catalog revision goes into the knowledge `EvidenceRef.sourceRevision`. Scope ledger retrieval to the investigation and keep provider identifiers, names, descriptors, request payloads, telemetry, and exception text private. Form AWS evidence summaries from fixed application text and bounded numeric values.
+The context backend assigns the opaque evidence ID after a scoped read. Before releasing it, the backend records the ID alongside the lease's investigation and target binding, evidence source, exact operation, timestamp, sanitized observation, and private provider receipt where available. The lease's `operatorRef` and `privateSessionRef` stay in the private ledger. The knowledge ledger entry includes the reviewed source commit and catalog revision. Only the catalog revision goes into the knowledge `EvidenceRef.sourceRevision`. Scope ledger retrieval to the investigation and keep provider identifiers, names, descriptors, request payloads, telemetry, and exception text private. Form AWS evidence summaries from fixed application text and bounded numeric values.
 
 The Sprint 2 Lambda ledger retained only evidence ID, scope, timestamp, tool, and revision. The current Lambda also records the Gateway request correlation, the projected observation, and allowlisted provider request references on its private evidence stream. For knowledge, it records the topic and reviewed source pin. The tool response excludes the private receipt fields.
 

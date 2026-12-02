@@ -27,8 +27,9 @@ function fixture(overrides: Partial<Dependencies> = {}) {
     gatewayId: 'synthetic-gateway',
     targetId: 'synthetic-gateway-target',
     targetName: 'context',
-    verifySession: async () => ({
-      ...scope, expiresAtMs: Date.now() + 30_000, privateSessionRef: 'private-session-fixture',
+    authorizeScope: async () => ({
+      ...scope, startsAtMs: Date.now(), expiresAtMs: Date.now() + 30_000,
+      operatorRef: 'private-operator-fixture', privateSessionRef: 'private-session-fixture',
     }),
     inspectRegistry: async () => {
       calls.push('registry');
@@ -80,6 +81,8 @@ test('rejects unrelated investigations, targets, Gateways and tool arguments bef
   for (const [input, invocation] of [
     [{ investigationId: 'alternate-investigation' }, context(tool)],
     [{ ...args, targetRef: 'alternate-target' }, context(tool)],
+    [{ ...args, operatorRef: 'alternate-operator' }, context(tool)],
+    [{ ...args, privateSessionRef: 'alternate-session' }, context(tool)],
     [args, context(tool, 'unapproved-gateway')],
     [args, context(`unapproved-target___${contextTools.registry}`)],
     [args, context('context___unknown_tool')],
@@ -93,13 +96,16 @@ test('rejects unrelated investigations, targets, Gateways and tool arguments bef
   deepStrictEqual(ledger, []);
 });
 
-test('denies an expired binding and a verifier failure before any provider read', async () => {
+test('denies an expired binding and an authorization failure before any provider read', async () => {
   const tool = `context___${contextTools.registry}`;
-  for (const verifySession of [
-    async () => ({ ...scope, expiresAtMs: Date.now() - 1, privateSessionRef: 'private-expired' }),
+  for (const authorizeScope of [
+    async () => ({
+      ...scope, startsAtMs: Date.now() - 10_000, expiresAtMs: Date.now() - 1,
+      operatorRef: 'private-operator-fixture', privateSessionRef: 'private-expired',
+    }),
     async () => { throw new Error('private configuration details'); },
   ]) {
-    const { handler, context, calls, ledger } = fixture({ verifySession });
+    const { handler, context, calls, ledger } = fixture({ authorizeScope });
     await rejects(handler({ investigationId: scope.investigationId }, context(tool)), {
       message: 'ACCESS_DENIED',
     });
@@ -120,7 +126,7 @@ test('returns a sanitized Registry result after writing its correlated private l
   deepStrictEqual(ledger, [{
     ...scope, evidence: result.evidence, observation: registry, tool: contextTools.registry,
     privateReceipt, gatewayRequestId: 'private-gateway-request-fixture',
-    privateSessionRef: 'private-session-fixture',
+    operatorRef: 'private-operator-fixture', privateSessionRef: 'private-session-fixture',
   }]);
 });
 
