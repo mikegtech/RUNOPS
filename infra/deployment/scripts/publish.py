@@ -21,7 +21,8 @@ RELEASE_PATHS = (
     "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc", ".node-version",
     ".nvmrc", ":(glob)tsconfig*.json", ":(glob)vite.config.*",
 )
-ENTRYPOINTS = ("/", "/index.html", "/demo/incident", "/demo/incident/", "/demo/incident/index.html")
+INCIDENT_ROUTE = "/demo/incident"
+ENTRYPOINTS = ("/", "/index.html", INCIDENT_ROUTE, f"{INCIDENT_ROUTE}/", f"{INCIDENT_ROUTE}/index.html")
 INVALIDATION_PATHS = (*ENTRYPOINTS, "/version.json")
 CACHE_ASSET = "public, max-age=31536000, immutable"
 CACHE_ENTRY = "no-store, max-age=0"
@@ -155,7 +156,7 @@ def verify_http(base, files, store):
     if code not in {301, 302, 307, 308} or headers.get("Location") != f"{base}/":
         raise ValueError("HTTP does not redirect to the expected HTTPS site")
 
-    for route, document in (("/", DOCUMENTS[0]), ("/demo/incident", DOCUMENTS[1]), ("/demo/incident/", DOCUMENTS[1])):
+    for route, document in (("/", DOCUMENTS[0]), (INCIDENT_ROUTE, DOCUMENTS[1]), (f"{INCIDENT_ROUTE}/", DOCUMENTS[1])):
         code, headers, body = response(base + route)
         if (
             code != 200 or body != files[f"site/{document}"] or "text/html" not in headers.get("Content-Type", "")
@@ -176,8 +177,9 @@ def verify_http(base, files, store):
     for route in ("/assets/missing-showcase-file-00000000.js", "/api/experience", "/release-archive"):
         if response(base + route)[0] != 404:
             raise ValueError(f"unexpected public response at {route}")
-    if response(base + "/demo/incident", "POST")[0] not in {403, 405}:
-        raise ValueError("public endpoint unexpectedly allowed POST")
+    # CloudFront can map a denied method to 404. The exact route already passed GET verification above.
+    if response(base + INCIDENT_ROUTE, "POST")[0] not in {403, 404, 405}:
+        raise ValueError("public endpoint did not deny POST")
     if response(f"https://{store.bucket}.s3.us-east-1.amazonaws.com/live/index.html")[0] != 403:
         raise ValueError("anonymous S3 access was not denied")
 
