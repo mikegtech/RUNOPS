@@ -5,8 +5,8 @@ import { object, signedRequest } from './aws-http.js';
 import { createBmaProvider } from './bma.js';
 import { runBoundaryCases } from './boundaries.js';
 import { connectorLabel, loadBmaConfig, mantle, region, validateScenario } from './bma-config.js';
-import { verifyGatewayConfiguration } from './gateway.js';
-import { proveTurns } from './proof.js';
+import { loadGatewayTargetPin, verifyGatewayConfiguration } from './gateway.js';
+import { proveTurns, retainRecoveredBaseline } from './proof.js';
 import { supervisorQuestion } from './supervisor.js';
 
 async function main() {
@@ -28,14 +28,19 @@ async function main() {
   const prefix = resolve(evidenceDir, `supervisor-${receiptName}`);
   const persist = { flag: 'wx', mode: 0o600 } as const;
   const request = signedRequest('bedrock-mantle', region);
+  let baselineEventId: string | undefined;
   let recordedTurns = 0;
   const provider = createBmaProvider(config, async receipt => {
     const suffix = receipt.turnId ? `-turn-${++recordedTurns}` : '-session';
+    if (action === 'resume' && recordedTurns === 1 && receipt.turnId) {
+      baselineEventId = await retainRecoveredBaseline(`${prefix}${suffix}.json`, receipt);
+      return;
+    }
     await writeFile(`${prefix}${suffix}.json`, JSON.stringify(receipt), persist);
   }, request);
 
   if (action === 'prepare') {
-    await verifyGatewayConfiguration(config);
+    await verifyGatewayConfiguration(config, loadGatewayTargetPin(process.env, config));
     await writeFile(`${prefix}-prepare-started`, '', persist);
     await provider.open(input);
     console.log(JSON.stringify({ gatewayConfiguration: 'verified', protocol: '2025-03-26', bmaSession: 'configured' }));
@@ -61,6 +66,7 @@ async function main() {
   if (action === 'resume') await access(`${prefix}-run-started`);
   await writeFile(`${prefix}-${action}-started`, '', persist);
   const baseline = action === 'resume' ? await provider.recoverTurn(sessionId, input) : undefined;
+  if (baseline && baselineEventId) baseline.eventId = baselineEventId;
   const proof = await proveTurns(provider, config, sessionId, input, baseline);
   await writeFile(`${prefix}-read-back.json`, JSON.stringify({
     investigationId: input.investigationId,

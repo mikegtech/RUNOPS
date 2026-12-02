@@ -1,13 +1,19 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
+import {
+  BedrockAgentCoreControlClient, GetGatewayCommand, GetGatewayTargetCommand, ListGatewayTargetsCommand,
+} from '@aws-sdk/client-bedrock-agentcore-control';
 import type { EvidenceSource } from '../../../packages/contracts/src/index.js';
 import type { AwsRequest } from '../src/aws-http.js';
 import { object } from '../src/aws-http.js';
 import { createBmaProvider } from '../src/bma.js';
 import { boundaryCases, runBoundaryCases } from '../src/boundaries.js';
 import { connectorLabel, loadBmaConfig, mcpVersion } from '../src/bma-config.js';
-import { verifyGatewayCatalog } from '../src/gateway.js';
-import { proveTurns } from '../src/proof.js';
+import { verifyGatewayCatalog, verifyGatewayConfiguration } from '../src/gateway.js';
+import { proveTurns, retainRecoveredBaseline } from '../src/proof.js';
 import { createSupervisor, sources, supervisorQuestion } from '../src/supervisor.js';
 
 const fixtureEnv = {
@@ -188,6 +194,66 @@ test('reconciles an accepted turn from durable output after the completion strea
   assert.deepEqual(proof.completedTurns, ['turn-1', 'turn-2']);
   assert.equal(proof.view.status, 'recommendation_ready');
   assert.equal(proof.receipt.completionEvents, 0);
+});
+
+test('resuming after a durable first-turn receipt retains its event ID and rejects a conflicting receipt', async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'runops-baseline-'));
+  try {
+    const path = join(folder, 'turn-1.json');
+    const receipt = { ...input, sessionId: 'test-session', turnId: 'turn-1' };
+    const streamed = { ...receipt, eventId: 'event-1' };
+    await retainRecoveredBaseline(path, streamed);
+    assert.equal(await retainRecoveredBaseline(path, receipt), 'event-1');
+    await assert.rejects(retainRecoveredBaseline(path, { ...receipt, turnId: 'wrong-turn' }), /conflicts/);
+    assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), streamed);
+  } finally {
+    await rm(folder, { recursive: true });
+  }
+});
+
+test('pins the Context Lambda, target identity, and argument set independently of tool names', async () => {
+  const pin = {
+    targetId: 'fixed-context-target',
+    lambdaArn: 'arn:aws:lambda:us-east-1:000000000000:function:runops-context-fixture',
+  };
+  const definitions = sources.map(source => {
+    const args = source === 'knowledge' ? ['investigationId', 'topic'] : ['investigationId'];
+    return {
+      name: config.tools[source].split('___')[1],
+      inputSchema: {
+        type: 'object',
+        required: args,
+        properties: Object.fromEntries(args.map(name => [name, { type: 'string' }])),
+      },
+    };
+  });
+  const client = new BedrockAgentCoreControlClient({ region: 'us-east-1' });
+  let targetId = pin.targetId;
+  let lambdaArn = pin.lambdaArn;
+  client.send = (async (command: unknown) => {
+    if (command instanceof GetGatewayCommand) {
+      return { gatewayArn: config.gatewayArn, status: 'READY', authorizerType: 'AWS_IAM',
+        protocolConfiguration: { mcp: { supportedVersions: [mcpVersion] } } };
+    }
+    if (command instanceof ListGatewayTargetsCommand) return { items: [{ status: 'READY', targetId }] };
+    assert.ok(command instanceof GetGatewayTargetCommand);
+    return { targetId, name: 'runops', targetConfiguration: { mcp: { lambda: {
+      lambdaArn, toolSchema: { inlinePayload: definitions },
+    } } } };
+  }) as typeof client.send;
+  try {
+    await verifyGatewayConfiguration(config, pin, client);
+    targetId = 'wrong-target';
+    await assert.rejects(verifyGatewayConfiguration(config, pin, client), /approved pin/);
+    targetId = pin.targetId;
+    lambdaArn = pin.lambdaArn + '-alternate';
+    await assert.rejects(verifyGatewayConfiguration(config, pin, client), /unexpected tool catalog/);
+    lambdaArn = pin.lambdaArn;
+    definitions[0].inputSchema.required.push('otherTarget');
+    await assert.rejects(verifyGatewayConfiguration(config, pin, client), /unexpected tool catalog/);
+  } finally {
+    client.destroy();
+  }
 });
 
 test('keeps explicitly unavailable Registry evidence out of the live proof findings', async () => {

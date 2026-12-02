@@ -2,15 +2,40 @@ import { eventStream, json, object, signedRequest } from './aws-http.js';
 import type { AwsRequest } from './aws-http.js';
 import { mcpVersion, region } from './bma-config.js';
 import type { BmaConfig } from './bma-config.js';
+import type { EvidenceSource } from '../../../packages/contracts/src/index.js';
+import { sources } from './supervisor.js';
 import {
   BedrockAgentCoreControlClient,
   GetGatewayCommand,
   GetGatewayTargetCommand,
   paginateListGatewayTargets,
 } from '@aws-sdk/client-bedrock-agentcore-control';
+import type { ToolDefinition } from '@aws-sdk/client-bedrock-agentcore-control';
+
+export function loadGatewayTargetPin(env: NodeJS.ProcessEnv, config: BmaConfig) {
+  const targetId = env.RUNOPS_CONTEXT_GATEWAY_TARGET_ID ?? '';
+  const lambdaArn = env.RUNOPS_CONTEXT_LAMBDA_ARN ?? '';
+  const account = config.gatewayArn.split(':')[4];
+  const prefix = `arn:aws:lambda:${region}:${account}:function:`;
+  if (!/^[a-zA-Z0-9_-]{1,80}$/.test(targetId) || !lambdaArn.startsWith(prefix) ||
+      !/^runops[-_][a-zA-Z0-9_-]+(?::[a-zA-Z0-9_-]+)?$/i.test(lambdaArn.slice(prefix.length))) {
+    throw new Error('Pin the approved Context Lambda and exact Gateway target.');
+  }
+  return { targetId, lambdaArn };
+}
+
+function matchesArguments(tool: ToolDefinition, source: EvidenceSource) {
+  const args = source === 'knowledge' ? ['investigationId', 'topic'] : ['investigationId'];
+  const schema = tool.inputSchema;
+  const properties = schema?.properties;
+  return schema?.type === 'object' && properties && schema.required?.length === args.length &&
+    Object.keys(properties).length === args.length &&
+    args.every(name => properties[name]?.type === 'string' && schema.required?.includes(name));
+}
 
 export async function verifyGatewayConfiguration(
   config: BmaConfig,
+  pin: ReturnType<typeof loadGatewayTargetPin>,
   client = new BedrockAgentCoreControlClient({ region }),
 ) {
   const gatewayIdentifier = config.gatewayArn.split('/')[1];
@@ -26,7 +51,9 @@ export async function verifyGatewayConfiguration(
     if (targets.length > 1) throw new Error('The dedicated Gateway exposes an unexpected target.');
   }
   const [selected] = targets;
-  if (!selected?.targetId || selected.status !== 'READY') throw new Error('The dedicated Context target is unavailable.');
+  if (selected?.targetId !== pin.targetId || selected.status !== 'READY') {
+    throw new Error('The dedicated Context target does not match the approved pin.');
+  }
 
   const target = await client.send(new GetGatewayTargetCommand({
     gatewayIdentifier,
@@ -34,9 +61,13 @@ export async function verifyGatewayConfiguration(
   }));
   const lambda = target.targetConfiguration?.mcp?.lambda;
   const tools = lambda?.toolSchema?.inlinePayload;
-  const expected = new Set(Object.values(config.tools));
-  if (!target.name || !lambda || tools?.length !== expected.size ||
-      tools.some(tool => !tool.name || !expected.delete(`${target.name}___${tool.name}`))) {
+  const expected = new Map(sources.map(source => [config.tools[source], source]));
+  if (target.targetId !== pin.targetId || !target.name || lambda?.lambdaArn !== pin.lambdaArn ||
+      tools?.length !== expected.size || tools.some(tool => {
+        const name = `${target.name}___${tool.name}`;
+        const source = expected.get(name);
+        return !source || !matchesArguments(tool, source) || !expected.delete(name);
+      })) {
     throw new Error('The dedicated Gateway exposes an unexpected tool catalog.');
   }
 }

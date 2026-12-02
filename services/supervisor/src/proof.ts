@@ -1,9 +1,25 @@
 import type { StartInvestigation } from '../../../packages/contracts/src/index.js';
+import { readFile, writeFile } from 'node:fs/promises';
 import { json, object } from './aws-http.js';
-import type { BmaTurn, createBmaProvider } from './bma.js';
+import type { BmaTurn, PrivateReceipt, createBmaProvider } from './bma.js';
 import type { BmaConfig } from './bma-config.js';
 import { collectEvidence, readDecision, readTurn } from './evidence.js';
 import { sources, toInvestigationView } from './supervisor.js';
+
+export async function retainRecoveredBaseline(path: string, receipt: PrivateReceipt) {
+  try {
+    await writeFile(path, JSON.stringify(receipt), { flag: 'wx', mode: 0o600 });
+    return receipt.eventId;
+  } catch (error) {
+    if (!(error instanceof Error) || !('code' in error) || error.code !== 'EEXIST') throw error;
+  }
+  const prior = object(JSON.parse(await readFile(path, 'utf8')));
+  if (!receipt.turnId || prior?.sessionId !== receipt.sessionId || prior.turnId !== receipt.turnId ||
+      prior.investigationId !== receipt.investigationId || prior.targetRef !== receipt.targetRef) {
+    throw new Error('The existing turn receipt conflicts with the recovered baseline.');
+  }
+  return typeof prior.eventId === 'string' ? prior.eventId : receipt.eventId;
+}
 
 export async function proveTurns(
   provider: Pick<ReturnType<typeof createBmaProvider>, 'turn'>,

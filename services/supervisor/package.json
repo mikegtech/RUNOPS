@@ -5,12 +5,14 @@
   "exports": {
     ".": "./src/supervisor.ts",
     "./bma": "./src/bma.ts",
+    "./case-adapter": "./src/case-adapter.ts",
     "./bma-config": "./src/bma-config.ts"
   },
   "scripts": {
     "check": "tsc --noEmit",
     "test": "tsx --test test/*.test.ts",
-    "proof:live": "tsx src/live-proof.ts"
+    "proof:live": "tsx src/live-proof.ts",
+    "proof:sprint3": "tsx src/sprint3-proof.ts"
   },
   "dependencies": {
     "@aws-crypto/sha256-js": "^5.2.0",
