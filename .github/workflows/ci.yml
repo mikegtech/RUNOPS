@@ -40,14 +40,14 @@ jobs:
           fi
       - name: Check Registry context
         run: |
-          if [[ -f services/context/registry.test.ts ]]; then
+          if compgen -G 'services/context/*.test.ts' > /dev/null; then
             compiler="$RUNNER_TEMP/context-compiler"
             output="$RUNNER_TEMP/context-tests"
             npm install --prefix "$compiler" --ignore-scripts --no-audit --no-fund typescript@5.9.3 @types/node@24.10.1
             "$compiler/node_modules/.bin/tsc" --module NodeNext --target ES2022 --strict \
               --noUncheckedIndexedAccess --skipLibCheck --typeRoots "$compiler/node_modules/@types" \
-              --outDir "$output" services/context/registry.test.ts
-            node --test "$output/services/context/registry.test.js"
+              --outDir "$output" services/context/*.test.ts
+            node --test "$output"/services/context/*.test.js
           fi
       - name: Check independent authorization
         run: |
@@ -56,7 +56,22 @@ jobs:
           fi
       - name: Check infrastructure files without AWS access
         run: |
-          if [[ -f infra/aws_preflight.py ]]; then
-            python3 -m py_compile infra/aws_preflight.py
+          if [[ -d infra ]]; then
+            python3 -m compileall -q infra
+          fi
+          if [[ -f infra/codex-metrics-writer-policy.json ]]; then
             python3 -m json.tool infra/codex-metrics-writer-policy.json > /dev/null
           fi
+      - name: Run infrastructure unit tests without AWS access
+        if: hashFiles('infra/test_*.py') != ''
+        env:
+          PYTHONPATH: infra
+        run: |
+          test_venv="$RUNNER_TEMP/infra-tests"
+          python3 -m venv "$test_venv"
+          "$test_venv/bin/python" -m pip install --disable-pip-version-check \
+            boto3==1.44.17 opentelemetry-proto==1.45.3
+          "$test_venv/bin/python" -m unittest discover -s infra -p 'test_*.py'
+      - name: Run showcase release tests without AWS access
+        if: hashFiles('infra/deployment/scripts/test_*.py') != ''
+        run: python3 -m unittest discover -s infra/deployment/scripts -p 'test_*.py'

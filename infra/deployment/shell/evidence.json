@@ -1,0 +1,8 @@
+[
+  {
+    "id": "demo-latency",
+    "title": "Runtime latency rises after a release",
+    "classification": "simulated",
+    "source": "synthetic"
+  }
+]

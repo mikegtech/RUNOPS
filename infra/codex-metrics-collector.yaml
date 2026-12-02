@@ -1,0 +1,47 @@
+# Start only for the approved single-session trial with a metrics-only AWS role.
+extensions:
+  sigv4auth:
+    region: us-east-1
+    service: monitoring
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 127.0.0.1:14318
+
+processors:
+  filter/token_usage:
+    error_mode: propagate
+    metric_conditions:
+      - 'metric.name != "codex.turn.token_usage"'
+  transform/synthetic:
+    error_mode: propagate
+    metric_statements:
+      - 'keep_keys(resource.attributes, ["service.name", "service.version"])'
+      - 'set(resource.attributes["user.id"], "runops-synthetic")'
+      - 'set(resource.attributes["team.id"], "runops-trial")'
+      - 'keep_keys(scope.attributes, [])'
+      - 'keep_keys(datapoint.attributes, ["model", "token_type"])'
+      - 'keep_keys(exemplar.filtered_attributes, [])'
+      - 'set(exemplar.trace_id, TraceID(0x00000000000000000000000000000000))'
+      - 'set(exemplar.span_id, SpanID(0x0000000000000000))'
+
+exporters:
+  otlp_http/cloudwatch:
+    metrics_endpoint: https://monitoring.us-east-1.amazonaws.com/v1/metrics
+    timeout: 5s
+    auth:
+      authenticator: sigv4auth
+    sending_queue:
+      enabled: false
+    retry_on_failure:
+      enabled: false
+
+service:
+  extensions: [sigv4auth]
+  pipelines:
+    metrics:
+      receivers: [otlp]
+      processors: [filter/token_usage, transform/synthetic]
+      exporters: [otlp_http/cloudwatch]

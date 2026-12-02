@@ -1,0 +1,17 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: DNS-validated CloudFront viewer certificate for the RUNOPS showcase in us-east-1.
+Resources:
+  Certificate:
+    Type: AWS::CertificateManager::Certificate
+    Properties:
+      DomainName: runops.mikegtech.com
+      ValidationMethod: DNS
+      CertificateExport: DISABLED
+      Tags:
+        - Key: Project
+          Value: RUNOPS
+        - Key: Environment
+          Value: showcase
+Outputs:
+  CertificateArn:
+    Value: !Ref Certificate
