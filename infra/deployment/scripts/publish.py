@@ -200,23 +200,39 @@ def mime_type(name):
     return CONTENT_TYPES.get(extension) or mimetypes.guess_type(name)[0] or "application/octet-stream"
 
 
-def restore_publication(store, reference, snapshots, promoted, has_verified_release):
+def restore_publication(store, reference, snapshots, attempted, has_verified_release):
     failures = []
-    for key, replacement in reversed(promoted.items()):
-        snapshot = snapshots[key] if has_verified_release else None
+    for key, candidate in reversed(attempted.items()):
+        snapshot = snapshots[key]
         fallback = UNAVAILABLE_VERSION if key == VERSION_KEY else UNAVAILABLE_DOCUMENT
-        data = snapshot[0] if snapshot is not None else fallback
+        data = snapshot[0] if has_verified_release and snapshot is not None else fallback
         content_type = JSON_CONTENT_TYPE if key == VERSION_KEY else HTML_CONTENT_TYPE
         try:
-            store.put(key, data, content_type, CACHE_ENTRY, replacement)
+            current = store.read(key)
+        except AwsError as error:
+            if error.code not in {"NoSuchKey", "404"} or snapshot is not None:
+                failures.append(key)
+            continue
         except Exception:
             failures.append(key)
+            continue
+
+        if current[0] == data:
+            continue
+        if current[0] != candidate:
+            failures.append(key)
+            continue
+        try:
+            store.put(key, data, content_type, CACHE_ENTRY, current)
+        except Exception:
+            failures.append(key)
+
     try:
         store.invalidate(f"{reference}-restore")
     except Exception:
         failures.append("CloudFront invalidation")
     if failures:
-        raise RuntimeError(f"could not restore public release state for {', '.join(failures)}")
+        raise RuntimeError(f"could not confirm or restore public release state for {', '.join(failures)}")
 
 
 def publish(args):
@@ -278,7 +294,7 @@ def publish(args):
     published = {**event, "deploymentResult": "published", "publicVerification": "http-passed"}
     public_version = encode_public_version(published)
     snapshots = {VERSION_KEY: previous}
-    promoted = {}
+    attempted = {}
     try:
         ensure_current(current_commit)
         store.remember(archive_key, args.archive.read_bytes(), "application/gzip")
@@ -290,11 +306,12 @@ def publish(args):
         for document in reversed(DOCUMENTS):
             key = f"live/{document}"
             snapshots[key] = store.read(key, optional=True)
-            promoted[key] = store.put(key, files[f"site/{document}"], HTML_CONTENT_TYPE,
-                                      CACHE_ENTRY, snapshots[key])
+            attempted[key] = files[f"site/{document}"]
+            store.put(key, attempted[key], HTML_CONTENT_TYPE, CACHE_ENTRY, snapshots[key])
         store.invalidate(reference)
         verify_http(args.url, files, store)
-        promoted[VERSION_KEY] = store.put(VERSION_KEY, public_version, JSON_CONTENT_TYPE, CACHE_ENTRY, previous)
+        attempted[VERSION_KEY] = public_version
+        store.put(VERSION_KEY, public_version, JSON_CONTENT_TYPE, CACHE_ENTRY, previous)
         code, headers, body = response(args.url + "/version.json")
         if code != 200 or "no-store" not in headers.get("Cache-Control", "") or body != public_version:
             raise ValueError("public release metadata did not match the deployed artifact")
@@ -303,8 +320,12 @@ def publish(args):
         event = published
         print(f"Published and HTTP-verified showcase artifact {sha256}")
     except Exception:
-        if promoted:
-            restore_publication(store, reference, snapshots, promoted, has_verified_release)
+        if attempted:
+            try:
+                restore_publication(store, reference, snapshots, attempted, has_verified_release)
+            except RuntimeError:
+                event["publicVerification"] = "uncertain"
+                raise
         raise
     finally:
         event["completedAt"] = datetime.now(timezone.utc).isoformat(timespec="seconds")

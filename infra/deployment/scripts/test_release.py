@@ -122,6 +122,54 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotIn(f"verified/{second[2]}.json", self.store.files)
         self.assertEqual(self.deploy(3, third)["artifactDigest"], third[2])
 
+    def test_lost_root_put_acknowledgement_restores_candidate_by_etag(self):
+        build = self.build("a")
+        put = self.store.put
+        root = "live/index.html"
+
+        def put_with_lost_reply(key, data, content_type, cache, previous=None):
+            result = put(key, data, content_type, cache, previous)
+            if key == root and previous is None:
+                raise TimeoutError("root PUT response lost")
+            return result
+
+        with patch.object(self.store, "put", side_effect=put_with_lost_reply):
+            with self.assertRaisesRegex(TimeoutError, "root PUT response lost"):
+                self.deploy(1, build)
+        for document in artifact.DOCUMENTS:
+            self.assertEqual(self.store.read(f"live/{document}")[0], publish.UNAVAILABLE_DOCUMENT)
+        self.assertNotIn(publish.VERSION_KEY, self.store.files)
+        self.assertNotIn(f"verified/{build[2]}.json", self.store.files)
+
+    def test_unreadable_root_after_lost_put_is_recorded_as_uncertain(self):
+        build = self.build("a")
+        put = self.store.put
+        read = self.store.read
+        root = "live/index.html"
+
+        def put_with_lost_reply(key, data, content_type, cache, previous=None):
+            result = put(key, data, content_type, cache, previous)
+            if key == root and previous is None:
+                raise TimeoutError("root PUT response lost")
+            return result
+
+        def read_with_failure(key, *, optional=False):
+            if key == root and not optional:
+                raise TimeoutError("root GET response lost")
+            return read(key, optional=optional)
+
+        with (
+            patch.object(self.store, "put", side_effect=put_with_lost_reply),
+            patch.object(self.store, "read", side_effect=read_with_failure),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "could not confirm or restore.*live/index.html"):
+                self.deploy(1, build)
+        receipt = json.loads((self.root / "release-evidence.json").read_bytes())
+        self.assertEqual(receipt["publicVerification"], "uncertain")
+        self.assertEqual(self.store.writes.count(root), 1)
+        self.assertEqual(read("live/demo/incident/index.html")[0], publish.UNAVAILABLE_DOCUMENT)
+        self.assertNotIn(f"verified/{build[2]}.json", self.store.files)
+
     def test_account_shaped_package_version_is_rejected_before_archive_creation(self):
         app = self.root / "app"
         app.mkdir()
