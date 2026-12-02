@@ -1,6 +1,8 @@
 import { useNavigate, useRouterState } from '@tanstack/react-router'
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import type { SessionView } from '../experience'
+import type { WorkspaceView } from '../workspace'
+import type { HelpContext } from '../product/help/context'
 import { Badge, Button, Empty, PageHeading, Panel, RecordButton, RecordLink, useProduct } from '../product/components'
 import { TopologyArt } from '../product/charts'
 import { Icon } from '../product/icons'
@@ -17,6 +19,26 @@ function pathLocation(path: string): ProductLocation | undefined {
     const [section, record, extra] = path.split('/').filter(Boolean).map(decodeURIComponent)
     if (!extra && isDestination(section)) return { section, record }
   } catch { /* The workspace shows an unknown route. */ }
+}
+
+function operatorScreenContext(location: ProductLocation | undefined, workspace?: WorkspaceView): Pick<HelpContext, 'record' | 'agent' | 'application'> {
+  if (!workspace || !location) return {}
+  const { section, record: id } = location
+  if (section === 'agents' && id === 'scoped-workload') return {
+    record: { kind: 'agent' }, agent: { id, provider: 'agentcore-runtime', discovery: workspace.fleet.some(row => row.source === 'registry') ? 'registry' : undefined },
+  }
+  if (section === 'applications' && id === 'RUNOPS') return { application: id, record: { kind: 'application', integrations: [] } }
+  const investigation = workspace.investigation
+  if (section === 'investigations' && investigation && (!id || investigation.view.investigationId === id)) return {
+    record: { kind: 'investigation', executor: investigation.source === 'unavailable' ? undefined : 'bedrock-managed-agents',
+      evidence: investigation.view.evidence.map(item => item.source) },
+  }
+  if (section === 'knowledge' && id) {
+    const item = [workspace.investigation, workspace.retainedInvestigation].flatMap(view => view?.view.evidence ?? [])
+      .find(item => item.source === 'knowledge' && item.evidenceId === id)
+    if (item) return { record: { kind: 'knowledge', revision: item.sourceRevision, retrieval: 'scoped-mcp', integrations: ['gateway'] } }
+  }
+  return {}
 }
 
 export function OperatorApp() {
@@ -139,7 +161,7 @@ export function OperatorApp() {
   }
   const shell = <ProductShell key={learningScope ?? 'signed-out'} mode="operator" qualifications={qualifications}
     location={location ?? { section: 'overview' }} recordName={recordName} environment={scope}
-    helpRecord={location?.section === 'agents' && location.record === 'scoped-workload' ? { provider: 'agentcore-runtime', type: 'runtime-agent' } : undefined}
+    screenContext={operatorScreenContext(location, workspace)}
     navigate={target => { void navigate({ to: routePath(target) }) }} url={routePath}
     signOut={session?.signedIn ? signOut : undefined}
     assistant={props => <QuickAssistant {...props} workspace={workspace} available={Boolean(live)} busy={busy} onReady={onReady}

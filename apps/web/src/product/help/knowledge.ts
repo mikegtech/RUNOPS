@@ -1,4 +1,5 @@
 import { catalog, getIntegration, type IntegrationId, type Resource } from './catalog'
+import { resolveResources, type HelpContext } from './context'
 import { qualificationsFor } from './qualification'
 
 export type Citation = { title: string; url: string }
@@ -40,6 +41,18 @@ export const curatedKnowledge: KnowledgeAdapter = {
       docs('Security and IAM'))
     if (/implement|another application|setup|configure/.test(q)) return withProof(
       service.guidance.steps.join(' ') + ' ' + service.guidance.check, docs('Getting started', 'Integration documentation'))
+    if (integration === 'gateway' && /\btools?\b|\bmcp\b/.test(q)) return withProof(
+      'Gateway exposes the scoped Registry, runtime signals and approved runbook reads. Each read must match the authorized investigation and target. Discovery lists tools, while IAM and the server-side identity binding govern invocation.',
+      [...docs('Integration documentation', 'Security and IAM'), reference(catalog.references.contract, 'RUNOPS scoped tool contract')])
+    if (integration === 'cloudwatch' && /p95|percentile|latency/.test(q)) return withProof(
+      'P95 is the duration at or below which roughly 95% of samples fall. Compare the same runtime dimensions, period and units, and check the sample count.',
+      docs('Integration documentation'))
+    if (integration === 'coding' && /token|instrument|session|opentelemetry/.test(q)) return withProof(
+      'Compare token histograms for the same task class and session. OpenTelemetry instrumentation separates input and output tokens; the showcase sample uses synthetic counts.',
+      service.resources.filter(row => row.id === 'coding-opentelemetry-token-instrumentation' || row.category === 'Getting started').slice(0, 3).map(citation))
+    if (integration === 'runtime' && /probe|latency|health|perform/.test(q)) return withProof(
+      'Use health probes and latency from the exact Runtime endpoint. Compare the same interval and distinguish caller errors from workload degradation.',
+      service.resources.filter(row => row.id === 'runtime-performance-metrics' || row.category === 'Getting started').slice(0, 3).map(citation))
     if (integration === 'bma' && /isolat|session/.test(q)) return withProof(
       'BMA retains state in a managed session. AgentCore Runtime provides a separate compute isolation layer. RUNOPS binds the authenticated owner, investigation and target to the session and closes the lease after reconciling scoped evidence.',
       docs('Integration documentation', 'Security and IAM'))
@@ -49,10 +62,39 @@ export const curatedKnowledge: KnowledgeAdapter = {
   },
 }
 
-export function selectKnowledgeIntegration(question: string, selected: IntegrationId | undefined, context: IntegrationId[]) {
-  if (selected) return selected
-  if (/gateway|\bmcp\b/i.test(question)) return 'gateway'
-  if (/bedrock|\bbma\b|session isolation/i.test(question)) return 'bma'
-  if (/registry|discover workloads/i.test(question)) return 'registry'
-  return context[0] ?? 'bma'
+const names: Partial<Record<IntegrationId, RegExp>> = {
+  quick: /\b(?:amazon quick|aws quick|quick suite|quick chat|quick embedding|quicksight)\b/i,
+  bma: /\b(?:bedrock managed agents|bma)\b/i,
+  runtime: /\b(?:agentcore runtime|runtime endpoint)\b/i,
+  gateway: /\b(?:agentcore gateway|mcp gateway)\b/i,
+  registry: /\bagent registry\b/i,
+  coding: /\b(?:coding agent insights|opentelemetry)\b/i,
+  omni: /\b(?:cloudwatch )?omni\b/i,
+  cloudwatch: /\bcloudwatch\b(?! omni)/i,
+  iam: /\b(?:aws iam|iam policy|iam permissions)\b/i,
+  identity: /\bagentcore identity\b/i, continuum: /\b(?:aws )?continuum\b/i,
+  acp: /\bagent control platform\b/i, gdb: /\bgoverned delivery board\b/i,
+}
+
+export function selectKnowledgeIntegration(question: string, selected: IntegrationId | undefined, candidates: IntegrationId[]) {
+  const mentioned = (Object.keys(names) as IntegrationId[]).filter(id => names[id]?.test(question))
+  if (mentioned.length) return mentioned.length === 1 ? mentioned[0] : undefined
+  return selected ?? (candidates.length === 1 ? candidates[0] : undefined)
+}
+
+const serviceQuestions: Partial<Record<IntegrationId, string[]>> = {
+  quick: ['What permissions does this service require?', 'How do Quick embedding and OAuth work?', 'What has RUNOPS verified for Amazon Quick?'],
+  registry: ['How does Agent Registry discover workloads?', 'What has RUNOPS verified for Agent Registry?'],
+  bma: ['How are BMA sessions isolated?', 'What has RUNOPS verified for Bedrock Managed Agents?'],
+  gateway: ['Which MCP tools does AgentCore Gateway expose?', 'What permissions does AgentCore Gateway require?'],
+  coding: ['How does OpenTelemetry instrument token usage?', 'What has RUNOPS verified for Coding Agent Insights?'],
+  cloudwatch: ['What does P95 mean in CloudWatch?', 'How do I compare runtime latency samples?'],
+  runtime: ['How are AgentCore Runtime health probes interpreted?', 'Where are AgentCore Runtime performance metrics measured?'],
+  iam: ['What permissions does this operation need?', 'How does IAM relate to human authorization?'],
+}
+
+export function knowledgeSuggestions(context: HelpContext, selected?: IntegrationId) {
+  const ids = selected ? [selected] : resolveResources(context).direct.map(item => item.id)
+  return ids.flatMap((integration, index) => (serviceQuestions[integration] ?? [`What has RUNOPS verified for ${getIntegration(integration).name}?`])
+    .slice(0, ids.length > 1 && index > 0 ? 1 : 3).map(text => ({ integration, text }))).slice(0, 5)
 }

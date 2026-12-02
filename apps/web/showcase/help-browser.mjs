@@ -48,7 +48,7 @@ async function runJourney(page, width, name, requests) {
   await visit(page, '/#/agents', 'Agent fleet')
   await openHelp(page, width)
   assert.match(await contextText(page).innerText(), /Agent Fleet/)
-  for (const resource of ['Bedrock Managed Agents', 'AgentCore Runtime', 'Agent Registry', 'Coding Agent Insights']) {
+  for (const resource of ['Agent Registry']) {
     await drawer(page).getByRole('heading', { name: resource, exact: true }).waitFor()
   }
   await closeHelp(page)
@@ -78,7 +78,7 @@ async function runJourney(page, width, name, requests) {
   await signal.selectOption('token-usage')
   await openHelp(page, width)
   assert.match(await contextText(page).innerText(), /Token usage/)
-  assert.deepEqual(await drawer(page).locator('.resource-card h4').allTextContents(), ['Coding Agent Insights', 'CloudWatch Omni'])
+  assert.deepEqual(await drawer(page).locator('.resource-card h4').allTextContents(), ['Coding Agent Insights'])
   await closeHelp(page)
   await visit(page, '/demo/incident', 'Runtime probe failures')
   await openHelp(page, width)
@@ -129,7 +129,7 @@ async function runJourney(page, width, name, requests) {
 
   await visit(page, '/#/agents/missing-record', 'Record unavailable')
   await openHelp(page, width)
-  assert.equal(await drawer(page).locator('.resource-card').count(), 4)
+  assert.equal(await drawer(page).locator('.resource-card').count(), 0)
   await closeHelp(page)
   await button(page, 'Environment: Production').click()
   await button(page.getByRole('dialog', { name: 'Environment', exact: true }), 'Staging').click()

@@ -76,7 +76,7 @@ export function collectInvestigation(previous: Simulation, target: string) {
     view = {
       id: `INV-${String(43 + state.investigations.length - invSeed.length).padStart(3, '0')}`,
       name: `${agent.name} investigation`, agent: target, severity: target === fixedAgent ? 'High' : 'Medium',
-      status: 'Investigating', investigator: 'RUNOPS Supervisor', provider: 'Bedrock Managed Agents', ev: [], next: '', phase: 1,
+      status: 'Investigating', investigator: 'RUNOPS Supervisor', provider: 'Bedrock Managed Agents', executionProvider: 'bedrock-managed-agents', ev: [], next: '', phase: 1,
     }
     state.investigations.unshift(view)
   }
@@ -110,7 +110,7 @@ export function proposeOperation(previous: Simulation, target: string, operation
     investigation = `INV-${String(43 + next.investigations.length - invSeed.length).padStart(3, '0')}`
     next.investigations.unshift({
       id: investigation, name: 'Reinstatement readiness', agent: target, severity: 'Medium', status: 'Awaiting authorization',
-      investigator: 'Recovery Verifier', provider: 'AgentCore Runtime', ev: ['EV-105'], next: 'Confirm readiness before restoring dispatch.',
+      investigator: 'Recovery Verifier', provider: 'AgentCore Runtime', executionProvider: 'agentcore-runtime', ev: ['EV-105'], next: 'Confirm readiness before restoring dispatch.',
       phase: 4, kind: 'reinstatement',
     })
   }
@@ -193,7 +193,7 @@ export function advanceApproval(previous: Simulation, id: string, action: Approv
     row.status = 'Verified'
     const evidenceId = `EV-V${state.approvals.filter(item => item.verification).length + 1}`
     row.verification = evidenceId
-    state.evidence.push({ id: evidenceId, name: 'Independent verification receipt', source: 'Simulated operational read-back',
+    state.evidence.push({ id: evidenceId, channel: 'verification', name: 'Independent verification receipt', source: 'Simulated operational read-back',
       time: clockText(state.clock), ref: `${row.id} / revision ${row.revision}`,
       body: `A separate browser fixture observed ${actual ?? 'the expected state'} for the bound target and revision.` })
     if (view) { view.status = 'Verified'; view.phase = 6; view.ev.push(evidenceId) }

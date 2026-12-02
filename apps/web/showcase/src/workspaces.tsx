@@ -10,21 +10,21 @@ import { applicationHealth } from './overview'
 import { CaseLink, EvidenceRows, MissingRecord } from './records'
 import { agentById, statusOf } from './simulation'
 
-const dependencyNames = [
-  ['AgentCore Gateway', 'Agent Registry', 'CloudWatch Omni'],
-  ['AgentCore Gateway', 'Approved runbook store', 'CloudWatch Omni'],
-  ['Policy decision service', 'Agent Registry', 'AgentCore Gateway'],
-  ['Assignment transport', 'Approved runbook store', 'Coding Agent Insights'],
-]
+import { dependencyNames } from './screen-context'
 
 function DependencyMap({ name, index }: { name: string; index: number }) {
   const [active, setActive] = useState(0)
   const [selection, setSelection] = useState('All relationships')
+  const { setSubsection } = useProduct()
+  const select = (value: string) => {
+    setSelection(value)
+    setSubsection(value === 'Observed telemetry' ? 'dependency-telemetry' : undefined)
+  }
   const labels = [name, ...dependencyNames[index]]
   const positions = [[28, 93], [227, 31], [227, 93], [227, 155]]
   return <div className="stack">
     <div className="toolbar"><Filter name="Relationship source" values={['All relationships', 'Declared dependencies', 'Observed telemetry']}
-      value={selection} change={setSelection} /></div>
+      value={selection} change={select} /></div>
     <div className="map"><svg viewBox="0 0 435 225" role="group" aria-label={name + ' dependency map'}>
       {selection !== 'Observed telemetry' && <g stroke="var(--accent)" fill="none"><path d="M176 114H200V52H227m-51 62H227" strokeWidth="2" /></g>}
       {selection !== 'Declared dependencies' && <path d="M176 114H200V176H227" stroke="var(--blue)" strokeDasharray="5 5" strokeWidth="2" fill="none" />}
@@ -225,13 +225,11 @@ export function DemonstrationJourney() {
 }
 
 export function Settings() {
-  const { theme, setTheme, workspace, environment, dialog, dismiss } = useProduct()
+  const { theme, showAppearance, workspace, environment, dialog } = useProduct()
   const confirmReset = useConfirmReset()
   return <><PageHeading title="Settings" description="Operator preferences, account details and simulation controls." />
     <div className="twocol"><Panel title="Operator preferences">
-      <RecordButton title="Appearance" subtitle={'Current theme · ' + theme} icon="sun" onClick={() => dialog('Appearance',
-        <div className="menulist">{(['light', 'dark'] as const).map(value => <button key={value} type="button" aria-pressed={value === theme}
-          onClick={() => { setTheme(value); dismiss() }}><Icon name="sun" size={16} />{value === 'light' ? 'Light' : 'Dark'}</button>)}</div>)} />
+      <RecordButton title="Appearance" subtitle={'Current theme · ' + theme} icon="sun" onClick={showAppearance} />
       <RecordButton title="Workspace" subtitle={workspace + ' · ' + environment} icon="workspace" onClick={() => dialog('Workspace', <p>Use the workspace and environment controls in the header to switch the demo scope.</p>)} />
       <RecordButton title="My profile" subtitle="Morgan Ellis · Platform Reliability" icon="user" onClick={() => dialog('My profile', <p>Morgan Ellis · Synthetic operator, Platform Reliability.</p>)} />
     </Panel><Panel title="Workspace controls">

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Badge, Box, Button, Callout, DataTable, Empty, Facts, Filter, Navigate, PageHeading, Panel, RecordLink, SimulationLabel, Tabs, useProduct } from '../../src/product/components'
 import { Icon } from '../../src/product/icons'
+import { subsectionNames, type Subsection } from '../../src/product/help/context'
 import { useDemo } from './context'
 import { agents } from './fixtures'
 import type { Agent } from './model'
@@ -63,10 +64,12 @@ export function Agents({ id }: { id?: string }) {
   </>
 }
 
+const detailTabs = ['agent-operations', 'agent-capabilities', 'agent-evidence'] as const satisfies Subsection[]
+
 export function AgentDetail({ agent }: { agent: Agent }) {
-  const [tab, setTab] = useState('Operations')
   const { state, setState } = useDemo()
-  const { ask, environment, dialog, go, notify } = useProduct()
+  const { ask, environment, dialog, go, notify, subsection, setSubsection } = useProduct()
+  const tab = detailTabs.find(item => item === subsection) ?? 'agent-operations'
   const status = statusOf(state, agent)
   const cases = state.investigations.filter(view => view.agent === agent.id)
   const evidenceIds = [...new Set([...cases.flatMap(view => view.ev), 'EV-104'])]
@@ -90,8 +93,9 @@ export function AgentDetail({ agent }: { agent: Agent }) {
       <Button icon="assistant" onClick={() => ask()}>Ask assistant</Button>
       <Button icon="external" onClick={() => dialog(agent.provider + ' console', <Callout title="Console preview">This synthetic agent has no provider resource. Native surfaces are available from the operator workspace.</Callout>)}>Provider console</Button>
     </div>
-    <Tabs values={['Operations', 'Capabilities & policies', 'Evidence & usage']} value={tab} change={setTab} />
-    {tab === 'Operations' && <div className="split"><div className="stack">
+    <Tabs values={detailTabs.map(id => subsectionNames[id])} value={subsectionNames[tab]}
+      change={label => setSubsection(detailTabs.find(id => subsectionNames[id] === label))} />
+    {tab === 'agent-operations' && <div className="split"><div className="stack">
       <Panel title="Identity and ownership"><Facts values={[
         ['Agent ID', <span className="mono">{agent.id}</span>], ['Accountable team', agent.owner], ['Provider', agent.provider],
         ['Model', agent.model], ['Application', <Navigate section="applications" record={agent.app}>{agent.app}</Navigate>],
@@ -109,7 +113,7 @@ export function AgentDetail({ agent }: { agent: Agent }) {
       <Panel title="Operational actions"><p>Prepare a scoped recommendation for independent operator review.</p>
         <div className="actions"><Button icon="security" variant="sm" onClick={prepare}>{status === 'Quarantined' ? 'Review reinstatement' : 'Recommend quarantine'}</Button></div></Panel>
     </div></div>}
-    {tab === 'Capabilities & policies' && <div className="twocol">
+    {tab === 'agent-capabilities' && <div className="twocol">
       <Panel title="Capabilities and MCP tools">
         <ul className="plainlist"><li><strong>Registered capabilities</strong><br />Inspect assigned work, read scoped evidence, propose an action.</li>
           <li><strong>Available MCP tools</strong><br /><span className="mono">registry.lookup · runtime.read · runbook.get</span></li>
@@ -120,7 +124,7 @@ export function AgentDetail({ agent }: { agent: Agent }) {
         <RecordLink title="Runtime containment and recovery" subtitle="RB-012 · Revision 7 · Platform Reliability" section="knowledge" record="RB-012" status="Published" icon="book" />
       </Panel>
     </div>}
-    {tab === 'Evidence & usage' && <div className="split">
+    {tab === 'agent-evidence' && <div className="split">
       <Panel title="Evidence provenance"><EvidenceRows ids={evidenceIds} /><ActualEvidenceBoundary /></Panel>
       <div className="stack">{observations}<Panel title="Usage and performance"><Facts values={[
         ['Last sample', agent.id === 'AG-005' ? '18,400 tokens' : '12 completed calls'],

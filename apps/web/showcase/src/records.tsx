@@ -4,6 +4,7 @@ import { destinationName } from '../../src/product/routes'
 import { useDemo } from './context'
 import type { EvidenceItem, Investigation } from './model'
 import { agentById } from './simulation'
+import { evidenceChannel } from './screen-context'
 
 export function ShowEvidence({ item }: { item: EvidenceItem }) {
   return <div className="stack"><div className="tags"><Badge tone="blue">Evidence record</Badge><SimulationLabel /></div>
@@ -19,8 +20,9 @@ export function EvidenceRows({ ids }: { ids: string[] }) {
   return <>{ids.map(id => {
     const item = state.evidence.find(row => row.id === id)
     if (!item) return null
+    const source = evidenceChannel(item)
     return <RecordButton key={id} title={item.name} subtitle={`${id} · ${item.source}`} tone="blue"
-      onClick={() => dialog(item.name, <ShowEvidence item={item} />)} />
+      onClick={() => dialog(item.name, <ShowEvidence item={item} />, source ? { evidence: { id: item.id, source, label: item.name } } : undefined)} />
   })}</>
 }
 

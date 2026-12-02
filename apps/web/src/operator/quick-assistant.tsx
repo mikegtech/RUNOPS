@@ -1,7 +1,9 @@
 import type { QuickChatExperience } from 'amazon-quicksight-embedding-sdk'
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import type { QuickEmbed } from '../experience'
-import { Button } from '../product/components'
+import { Button, useProduct } from '../product/components'
+import { contextLabel } from '../product/help/context'
+import { assistantSuggestions } from '../product/help/suggestions'
 import { Icon } from '../product/icons'
 import type { AssistantContentProps } from '../product/shell'
 import type { WorkspaceView } from '../workspace'
@@ -14,6 +16,7 @@ export function QuickAssistant({ context, visible, workspace, available, busy, o
   workspace?: WorkspaceView; available: boolean; busy: boolean; onReady(ready: boolean): void
   learningScope?: string; isScopeCurrent(scope: string): boolean; invalidateSession(scope: string): void
 }) {
+  const { openHelp } = useProduct()
   const container = useRef<HTMLDivElement>(null)
   const chat = useRef<QuickChatExperience | null>(null)
   const promptBinding = useRef<{ staged: StagedPrompt; controller: AbortController } | null>(null)
@@ -157,11 +160,15 @@ export function QuickAssistant({ context, visible, workspace, available, busy, o
         <a href="https://quicksight.aws.amazon.com/" target="_blank" rel="noopener noreferrer">Open AWS Quick sign-in</a>
       </div>
       {status === 'rendered' && <span className="visually-hidden" role="status">Quick Chat rendered</span>}
+      {!question && status !== 'rendered' && <div className="suggestions" aria-label="Read-only questions for Help">
+        {assistantSuggestions(context).filter(item => item.intent !== 'collect' && item.intent !== 'deny').slice(0, 2).map(item =>
+          <button key={item.intent} type="button" onClick={() => openHelp({ fromAssistant: true, knowledge: true })}>{item.text}</button>)}
+      </div>}
     </div>
     <div className="composer">
       <form onSubmit={send}>
         <textarea aria-label="Approved investigation question" rows={2} readOnly value={question ?? ''}
-          placeholder={`No approved investigation is ready for ${context.name}.`} />
+          placeholder={`No approved investigation is ready for ${contextLabel(context)}.`} />
         <Button type="submit" variant="primary" aria-label="Send to Quick Chat"
           disabled={!available || !visible || busy || submitting || status !== 'rendered' || !workspace?.stagedPrompt}>
           <Icon name="up" size={18} />

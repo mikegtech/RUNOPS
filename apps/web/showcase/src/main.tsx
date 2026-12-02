@@ -4,7 +4,6 @@ import { createRoot } from 'react-dom/client'
 import { Empty, Navigate, PageHeading, useProduct } from '../../src/product/components'
 import { destinationName, isDestination, routePath, type ProductLocation } from '../../src/product/routes'
 import { ProductShell } from '../../src/product/shell'
-import type { HelpRecord } from '../../src/product/help/context'
 import '../../src/product/product.css'
 import { Agents } from './agents'
 import { DemoAssistant } from './assistant'
@@ -12,20 +11,12 @@ import { DemoProvider, loadSimulation, recordName, searchRecords } from './conte
 import { Approvals, Investigations, Security } from './governance'
 import { Overview, attention } from './overview'
 import { MissingRecord } from './records'
-import { agentById, newSimulation } from './simulation'
+import { newSimulation } from './simulation'
+import { demoScreenContext } from './screen-context'
 import { Applications, DemonstrationJourney, Knowledge, Observability, PublicConnections, Settings, Work } from './workspaces'
 
 const defaultLocation: ProductLocation = document.body.dataset.entry === 'incident'
   ? { section: 'investigations', record: 'INV-042' } : { section: 'overview' }
-
-const providerKinds: HelpRecord[] = [
-  { provider: 'bedrock-managed-agents', type: 'managed-agent', source: 'AWS Registry' },
-  { provider: 'agentcore-runtime', type: 'runtime-agent', source: 'AWS Registry' },
-  { provider: 'openai-codex', type: 'engineering-session', source: 'Application session' },
-  { provider: 'claude-code', type: 'engineering-session', source: 'Application session' },
-  { provider: 'claude-managed-agents', type: 'agent', source: 'Application session' },
-  { provider: 'partner-runtime', type: 'agent', source: 'Application session' },
-]
 
 function currentLocation(path: string): ProductLocation | undefined {
   if (path === '/') return defaultLocation
@@ -65,16 +56,15 @@ function DemoScope(props: { scope: string; workspace: string; environment: strin
   const navigate = useNavigate()
   const location = currentLocation(path)
   const name = location && recordName(location, state)
-  const agent = location?.section === 'agents' && location.record ? agentById(location.record) : undefined
   useEffect(() => {
     try { localStorage.setItem('runops.v1.simulation:' + scope, JSON.stringify(state)) } catch { /* Session-only records. */ }
   }, [state, scope])
   useEffect(() => {
-    document.title = (name ?? (location ? destinationName(location.section) : 'Page unavailable')) + ' · RUNOPS — Enterprise Agent Operations V1.1'
+    document.title = (name ?? (location ? destinationName(location.section) : 'Page unavailable')) + ' · RUNOPS — Enterprise Agent Operations V1.1.1'
   }, [name, path])
   return <DemoProvider value={{ state, setState, reset: () => { setState(newSimulation(scope)); setResetCount(value => value + 1) } }}>
     <ProductShell key={String(paused)} mode="showcase" location={location ?? { section: 'overview' }} recordName={name}
-      helpRecord={agent ? providerKinds[agent.p] : undefined} demonstrationJourney={<DemonstrationJourney />}
+      screenContext={demoScreenContext(location, state)} demonstrationJourney={<DemonstrationJourney />}
       navigate={target => { void navigate({ to: routePath(target) }) }} url={target => '/#' + routePath(target)}
       search={query => searchRecords(query, state)} assistant={settings => <DemoAssistant key={resetCount} {...settings} />}
       notifications={attention(state).map(([name, description, section, record]) => ({ name, description, location: { section, record } }))}
