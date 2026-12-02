@@ -207,3 +207,53 @@ class ReleaseTests(unittest.TestCase):
         files["site/assets/private-summary-8d7b6b37.json"] = b"test-account-" + b"123456" * 2
         with self.assertRaisesRegex(ValueError, "AWS account identifier"):
             artifact.validate_files(files)
+
+
+class HttpQualificationTests(unittest.TestCase):
+    def verify(self, post_status, *, incident_status=200):
+        base = "https://runops.mikegtech.com"
+        store = Namespace(bucket="showcase-qualification-fixture")
+        files = {
+            f"site/{publish.DOCUMENTS[0]}": b"overview",
+            f"site/{publish.DOCUMENTS[1]}": b"investigation",
+        }
+        response_headers = {
+            "Content-Type": "text/html",
+            "Strict-Transport-Security": "max-age=31536000",
+            "Content-Security-Policy": "default-src 'none'",
+            "Cache-Control": "no-store",
+        }
+        self.requests = []
+
+        def public_response(url, method="GET"):
+            self.requests.append((url.removeprefix(base), method))
+            if url.startswith("http://"):
+                return 301, {"Location": f"{base}/"}, b""
+            if url == f"{base}{publish.INCIDENT_ROUTE}" and method == "POST":
+                return post_status, {}, b""
+            if url == f"{base}/":
+                return 200, response_headers, b"overview"
+            if url == f"{base}{publish.INCIDENT_ROUTE}":
+                return incident_status, response_headers, b"investigation"
+            if url == f"{base}{publish.INCIDENT_ROUTE}/":
+                return 200, response_headers, b"investigation"
+            if url.startswith(f"https://{store.bucket}.s3."):
+                return 403, {}, b""
+            return 404, {}, b""
+
+        with patch.object(publish, "response", side_effect=public_response):
+            publish.verify_http(base, files, store)
+
+    def test_cloudfront_mapped_post_denial_requires_get_on_the_same_route(self):
+        self.verify(404)
+        incident = publish.INCIDENT_ROUTE
+        self.assertLess(self.requests.index((incident, "GET")), self.requests.index((incident, "POST")))
+
+        with self.assertRaisesRegex(ValueError, "public document verification failed"):
+            self.verify(404, incident_status=404)
+        self.assertNotIn((incident, "POST"), self.requests)
+
+    def test_post_successes_and_redirects_fail_public_qualification(self):
+        for status in (200, 204, 301, 307):
+            with self.subTest(status=status), self.assertRaisesRegex(ValueError, "did not deny POST"):
+                self.verify(status)
