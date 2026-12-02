@@ -8,8 +8,8 @@ import {
 } from '@aws-sdk/client-bedrock-agentcore-control';
 import type { EvidenceSource } from '../../../packages/contracts/src/index.js';
 import type { AwsRequest } from '../src/aws-http.js';
-import { object } from '../src/aws-http.js';
-import { createBmaInvestigationRunner, createBmaProvider, type BmaInvestigationDependencies } from '../src/bma.js';
+import { object, signedRequest } from '../src/aws-http.js';
+import { BmaTurnUnresolvedError, createBmaInvestigationRunner, createBmaProvider, type BmaInvestigationDependencies } from '../src/bma.js';
 import { boundaryCases, runBoundaryCases } from '../src/boundaries.js';
 import { connectorLabel, loadBmaConfig, mcpVersion } from '../src/bma-config.js';
 import { verifyGatewayCatalog, verifyGatewayConfiguration } from '../src/gateway.js';
@@ -82,6 +82,7 @@ function fakeBma({
   let submitted = false;
   let prompt = '';
   const request: AwsRequest = async (method, url, options) => {
+    options?.beforeSend?.();
     if (method === 'POST' && url.pathname.endsWith('/sessions')) {
       assert.equal(object(options?.body)?.role_arn, config.sessionRoleArn);
       assert.deepEqual(object(object(options?.body)?.agent)?.tools, [
@@ -182,8 +183,17 @@ test('cannot promote an investigation with unrelated or invented evidence or an 
 const managed = { ownerSubject: 'operator-fixture', caseKey: 'staged-case', input };
 
 function fixtureLease(close: () => Promise<void>) {
-  return { sessionId: 'fixture-session', investigationId: input.investigationId, targetRef: input.targetRef,
-    expiresAtMs: Date.now() + 60_000, close };
+  const startsAtMs = Date.now();
+  return {
+    ownerSubject: managed.ownerSubject,
+    caseKey: managed.caseKey,
+    sessionId: 'fixture-session',
+    investigationId: input.investigationId,
+    targetRef: input.targetRef,
+    startsAtMs,
+    expiresAtMs: startsAtMs + 60_000,
+    close,
+  };
 }
 
 test('dispatches once after binding a fresh session and checks the independent ledger before closing', async () => {
@@ -224,8 +234,12 @@ test('dispatches once after binding a fresh session and checks the independent l
 });
 
 test('closes a mismatched or invalid-duration Context lease without dispatching a turn', async () => {
-  for (const change of [{ sessionId: 'other-session' }, { investigationId: 'other-investigation' },
-    { targetRef: 'other-target' }, { expiresAtMs: 0 }, { expiresAtMs: Date.now() + 3_600_000 }]) {
+  for (const change of [
+    { ownerSubject: 'other-owner' }, { caseKey: 'other-case' }, { sessionId: 'other-session' },
+    { investigationId: 'other-investigation' }, { targetRef: 'other-target' }, { expiresAtMs: 0 },
+    { startsAtMs: Date.now() + 30_000 }, { startsAtMs: Date.now() - 600_000 },
+    { startsAtMs: NaN }, { expiresAtMs: Infinity },
+  ]) {
     let closed = false;
     const dependencies: BmaInvestigationDependencies = {
       async recordPrivateReceipt() {},
@@ -240,6 +254,121 @@ test('closes a mismatched or invalid-duration Context lease without dispatching 
     await assert.rejects(run(managed), /exact investigation scope/);
     assert.equal(closed, true);
   }
+});
+
+test('closes the lease without a turn POST when the deadline passes during SSE setup', async t => {
+  let now = 2_000_000;
+  t.mock.method(Date, 'now', () => now);
+  let closed = false;
+  const lease = fixtureLease(async () => { closed = true; });
+  const transport = fakeBma();
+  const run = createBmaInvestigationRunner(config, {
+    async recordPrivateReceipt() {},
+    async bind() { return lease; },
+    async verifyEvidence() { return assert.fail('Ledger lookup without a turn'); },
+  }, async (method, url, options) => {
+    assert.ok(method !== 'POST' || !url.pathname.endsWith('/events'));
+    const response = await transport(method, url, options);
+    if (url.searchParams.get('stream') === 'true') now = lease.expiresAtMs;
+    return response;
+  });
+
+  await assert.rejects(run(managed), /Context lease expired/);
+  assert.equal(closed, true);
+});
+
+test('rechecks lease expiry at fetch after asynchronous SigV4 credential resolution', async t => {
+  let now = 2_000_000;
+  t.mock.method(Date, 'now', () => now);
+  let closed = false;
+  let credentialReads = 0;
+  const lease = fixtureLease(async () => { closed = true; });
+  const transport = fakeBma();
+  t.mock.method(globalThis, 'fetch', (url: URL, options: RequestInit) => {
+    assert.ok(options.method !== 'POST' || !url.pathname.endsWith('/events'));
+    return transport(options.method ?? 'GET', url, {
+      body: typeof options.body === 'string' ? JSON.parse(options.body) : undefined,
+    });
+  });
+  const request = signedRequest('bedrock-mantle', 'us-east-1', async () => {
+    credentialReads += 1;
+    await Promise.resolve();
+    if (credentialReads === 3) now = lease.expiresAtMs;
+    return { accessKeyId: 'fixture-access-key', secretAccessKey: 'fixture-secret-key' };
+  });
+  const run = createBmaInvestigationRunner(config, {
+    async recordPrivateReceipt() {},
+    async bind() { return lease; },
+    async verifyEvidence() { return assert.fail('Ledger lookup without a turn'); },
+  }, request);
+
+  await assert.rejects(run(managed), /Context lease expired/);
+  assert.equal(credentialReads, 3);
+  assert.equal(closed, true);
+});
+
+test('bounds SSE and POST transport to the lease and preserves lost dispatch acknowledgement', async t => {
+  t.mock.method(Date, 'now', () => 2_000_000);
+  const deadline = new AbortController();
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => ms === 60_000 ? deadline.signal : timeout(ms));
+  const closeFailure = new Error('Fixture close failure');
+  const lease = fixtureLease(async () => { throw closeFailure; });
+  const transport = fakeBma();
+  let streamSignal: AbortSignal | undefined;
+  let posts = 0;
+  t.mock.method(globalThis, 'fetch', async (url: URL, options: RequestInit) => {
+    if (url.pathname.endsWith('/events') && options.method === 'POST') {
+      posts += 1;
+      assert.equal(options.signal?.aborted, false);
+      deadline.abort(new Error('Fixture lease deadline during POST'));
+      assert.equal(streamSignal?.aborted, true);
+      options.signal?.throwIfAborted();
+      assert.fail('POST transport exceeded lease');
+    }
+    if (url.searchParams.get('stream') === 'true') streamSignal = options.signal ?? undefined;
+    return transport(options.method ?? 'GET', url, {
+      body: typeof options.body === 'string' ? JSON.parse(options.body) : undefined,
+    });
+  });
+  const request = signedRequest('bedrock-mantle', 'us-east-1', {
+    accessKeyId: 'fixture-access-key', secretAccessKey: 'fixture-secret-key',
+  });
+  const run = createBmaInvestigationRunner(config, {
+    async recordPrivateReceipt() {},
+    async bind() { return lease; },
+    async verifyEvidence() { return assert.fail('Ledger lookup without a confirmed turn'); },
+  }, request);
+
+  await assert.rejects(run(managed), error => {
+    assert.ok(error instanceof BmaTurnUnresolvedError);
+    assert.equal(error.dispatch, 'possibly_accepted');
+    assert.ok(error.cause instanceof AggregateError);
+    assert.equal(error.cause.errors[1], closeFailure);
+    return true;
+  });
+  assert.equal(posts, 1);
+});
+
+test('keeps confirmed acceptance unresolved when the lease ends before durable read-back', async t => {
+  let now = 2_000_000;
+  t.mock.method(Date, 'now', () => now);
+  let closed = false;
+  const lease = fixtureLease(async () => { closed = true; });
+  const transport = fakeBma();
+  const run = createBmaInvestigationRunner(config, {
+    async recordPrivateReceipt() {},
+    async bind() { return lease; },
+    async verifyEvidence() { return assert.fail('Ledger lookup without durable results'); },
+  }, async (method, url, options) => {
+    assert.ok(!url.pathname.endsWith('/items'));
+    const response = await transport(method, url, options);
+    if (method === 'POST' && url.pathname.endsWith('/events')) now = lease.expiresAtMs;
+    return response;
+  });
+
+  await assert.rejects(run(managed), { name: 'BmaTurnUnresolvedError', dispatch: 'accepted' });
+  assert.equal(closed, true);
 });
 
 test('closes the Context lease if independent verification fails', async () => {

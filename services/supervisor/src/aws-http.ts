@@ -1,19 +1,34 @@
 import { Sha256 } from '@aws-crypto/sha256-js';
 import { defaultProvider } from '@aws-sdk/credential-provider-node';
 import { SignatureV4 } from '@smithy/signature-v4';
+import type { SignatureV4Init } from '@smithy/signature-v4';
 import { EventSourceParserStream } from 'eventsource-parser/stream';
+import { addAbortListener } from 'node:events';
+
+export const awsRequestTimeoutMs = 15_000;
 
 export type AwsRequest = (method: string, url: URL, options?: {
   headers?: Record<string, string>;
   body?: unknown;
   signal?: AbortSignal;
+  /** Run synchronously after signing and just before handing the request to fetch. */
+  beforeSend?: () => void;
 }) => Promise<Response>;
 
-export function signedRequest(service: string, region: string): AwsRequest {
-  const signer = new SignatureV4({ service, region, credentials: defaultProvider(), sha256: Sha256 });
-  return async (method, url, { headers = {}, body, signal = AbortSignal.timeout(15_000) } = {}) => {
+export function signedRequest(
+  service: string,
+  region: string,
+  credentials: SignatureV4Init['credentials'] = defaultProvider(),
+): AwsRequest {
+  const signer = new SignatureV4({ service, region, credentials, sha256: Sha256 });
+  return async (method, url, { headers = {}, body, signal = AbortSignal.timeout(awsRequestTimeoutMs), beforeSend } = {}) => {
+    signal.throwIfAborted();
     const payload = body === undefined ? undefined : JSON.stringify(body);
-    const signed = await signer.sign({
+    let abortListener: ReturnType<typeof addAbortListener> | undefined;
+    const aborted = new Promise<never>((_, reject) => {
+      abortListener = addAbortListener(signal, () => reject(signal.reason));
+    });
+    const signing = signer.sign({
       method,
       protocol: url.protocol,
       hostname: url.hostname,
@@ -26,6 +41,9 @@ export function signedRequest(service: string, region: string): AwsRequest {
       },
       body: payload,
     });
+    const signed = await Promise.race([signing, aborted]).finally(() => abortListener?.[Symbol.dispose]());
+    signal.throwIfAborted();
+    beforeSend?.();
     const response = await fetch(url, { method, headers: signed.headers, body: payload, signal, redirect: 'error' });
     if (!response.ok) {
       await response.body?.cancel();
