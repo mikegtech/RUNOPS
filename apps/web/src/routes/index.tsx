@@ -1,6 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router'
 import type { QuickChatExperience } from 'amazon-quicksight-embedding-sdk'
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import {
   scenarios,
   type InvestigationReservation,
@@ -13,11 +13,12 @@ import type { WorkspaceView } from '../workspace'
 
 export const Route = createFileRoute('/')({ component: Experience })
 
-async function experienceRequest<T>(input?: Record<string, unknown>): Promise<T> {
+async function experienceRequest<T>(input?: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
   const response = await fetch('/api/experience', input && {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
+    signal,
   })
   const result = await response.json()
   if (!response.ok) throw new Error(result.error || 'RUNOPS is unavailable.')
@@ -123,6 +124,7 @@ function Experience() {
 }
 
 type ChatStatus = 'idle' | 'loading' | 'unconfirmed' | 'rendered' | 'error'
+type StagedPrompt = NonNullable<WorkspaceView['stagedPrompt']>
 
 function Workspace({ preview, initialRecords, sessionBusy, workspace }: {
   preview: boolean
@@ -132,6 +134,7 @@ function Workspace({ preview, initialRecords, sessionBusy, workspace }: {
 }) {
   const container = useRef<HTMLDivElement>(null)
   const chat = useRef<QuickChatExperience | null>(null)
+  const promptBinding = useRef<{ staged: StagedPrompt; controller: AbortController } | null>(null)
   const [chatStatus, setChatStatus] = useState<ChatStatus>('idle')
   const [scenario, setScenario] = useState<Scenario>('availability')
   const [records, setRecords] = useState(initialRecords)
@@ -140,6 +143,18 @@ function Workspace({ preview, initialRecords, sessionBusy, workspace }: {
   const [message, setMessage] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [sendError, setSendError] = useState('')
+  const investigationId = workspace?.stagedPrompt?.investigationId
+  const question = workspace?.stagedPrompt?.question
+
+  useLayoutEffect(() => {
+    if (preview || sessionBusy || !investigationId || !question) return
+    const controller = new AbortController()
+    promptBinding.current = { staged: { investigationId, question }, controller }
+    return () => {
+      promptBinding.current = null
+      controller.abort()
+    }
+  }, [preview, sessionBusy, investigationId, question])
 
   async function startChat() {
     const host = container.current
@@ -150,7 +165,9 @@ function Workspace({ preview, initialRecords, sessionBusy, workspace }: {
     let frameLoaded = false
     let finished = false
     let experience: QuickChatExperience | undefined
+    const currentHost = () => container.current === host && host.isConnected
     const deadline = window.setTimeout(() => {
+      if (!currentHost()) return
       if (frameLoaded) setChatStatus('unconfirmed')
       else finish('error')
     }, 60_000)
@@ -159,15 +176,18 @@ function Workspace({ preview, initialRecords, sessionBusy, workspace }: {
       if (finished && status === 'rendered') return
       finished = true
       window.clearTimeout(deadline)
+      if (!currentHost()) return
       chat.current = status === 'rendered' ? experience ?? null : null
       setChatStatus(status)
     }
 
     try {
       const { createEmbeddingContext } = await import('amazon-quicksight-embedding-sdk')
+      if (finished || !currentHost()) return
       const embed = await experienceRequest<QuickEmbed>({ action: 'embed' })
-      if (finished) return
+      if (finished || !currentHost()) return
       const context = await createEmbeddingContext()
+      if (finished || !currentHost()) return
       experience = await context.embedQuickChat({
         url: embed.url,
         container: host,
@@ -209,8 +229,12 @@ function Workspace({ preview, initialRecords, sessionBusy, workspace }: {
 
   async function submitPrompt(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    const host = container.current
     const quick = chat.current
-    if (submitting || sessionBusy || (!preview && (!quick || !workspace?.stagedPrompt))) return
+    const binding = promptBinding.current
+    if (!host || submitting || sessionBusy || (!preview && (!quick || !binding))) return
+    const currentWorkspace = () => container.current === host && host.isConnected
+    const currentPrompt = () => currentWorkspace() && promptBinding.current === binding && chat.current === quick
     setSubmitting(true)
     setMessage('')
     setSendError('')
@@ -220,18 +244,24 @@ function Workspace({ preview, initialRecords, sessionBusy, workspace }: {
         const record = await experienceRequest<InvestigationReservation>({ action: 'reserve', scenario })
         setRecords((previous) => [record, ...previous].slice(0, 50))
         setMessage('Synthetic investigation reserved for this preview session.')
-      } else if (quick) {
-        const staged = await experienceRequest<NonNullable<WorkspaceView['stagedPrompt']>>({ action: 'prompt' })
-        if (chat.current !== quick) throw new Error('Quick Chat is unavailable.')
+      } else if (quick && binding) {
+        const staged = await experienceRequest<StagedPrompt>({ action: 'prompt' }, binding.controller.signal)
+        if (!currentPrompt()) return
+        if (staged.investigationId !== binding.staged.investigationId || staged.question !== binding.staged.question) {
+          throw new Error('The staged investigation changed.')
+        }
         const prompt = `${staged.question}\nRUNOPS investigation reference: ${staged.investigationId}`
         const response = await quick.sendPrompt(prompt)
+        if (!currentPrompt()) return
         if (!response.success) throw new Error('Quick Chat did not acknowledge the prompt.')
         setMessage('Quick Chat acknowledged the prompt.')
       }
     } catch {
-      setSendError(preview ? 'RUNOPS could not reserve the investigation.' : 'Quick Chat submission could not be confirmed.')
+      if (preview ? currentWorkspace() : currentPrompt()) {
+        setSendError(preview ? 'RUNOPS could not reserve the investigation.' : 'Quick Chat submission could not be confirmed.')
+      }
     } finally {
-      setSubmitting(false)
+      if (currentWorkspace()) setSubmitting(false)
     }
   }
 
