@@ -352,14 +352,20 @@ function Workspace({ preview, initialRecords, sessionBusy, workspace }: {
         <section className="panel" aria-labelledby="fleet-title">
           <div className="panel-header">
             <h2 id="fleet-title">Fleet</h2>
-            <p>Read-only observations for the dedicated workload.</p>
+            <p>Read-only observations for the dedicated workload and verification activity.</p>
           </div>
           {workspace?.fleet.length ? <ul className="records">
             {workspace.fleet.map((receipt, index) => (
               <li key={index}>
                 <strong>{sourceLabels[receipt.source]}</strong>
-                <span className="tag">{receipt.state}</span>
-                <p>{receipt.summary}</p>
+                {receipt.source === 'coding_agent_insights' ? <>
+                  <span className="tag">Historical query receipt</span>
+                  <p>{receipt.role} · Assigned to {receipt.assignment}</p>
+                  <p>{receipt.verifiedSeries} positive token series independently verified.</p>
+                </> : <>
+                  <span className="tag">{receipt.state}</span>
+                  <p>{receipt.summary}</p>
+                </>}
                 <time dateTime={receipt.observedAt}>{formatTime(receipt.observedAt)}</time>
               </li>
             ))}
@@ -375,6 +381,7 @@ const sourceLabels = {
   cloudwatch: 'CloudWatch',
   knowledge: 'Runbook',
   runtime_probe: 'Runtime health probe',
+  coding_agent_insights: 'CloudWatch Coding Agent Insights query',
 }
 
 function formatTime(value: string) {

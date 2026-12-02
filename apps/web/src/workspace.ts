@@ -1,11 +1,21 @@
 import type { InvestigationView, WorkloadState } from '../../../packages/contracts/src/index'
 
-export interface FleetReceipt {
+export interface WorkloadReceipt {
   source: 'registry' | 'runtime_probe'
   observedAt: string
   state: WorkloadState
   summary: string
 }
+
+export interface CodingAgentReceipt {
+  source: 'coding_agent_insights'
+  observedAt: string
+  role: 'Infrastructure verification'
+  assignment: 'RUNOPS'
+  verifiedSeries: number
+}
+
+export type FleetReceipt = WorkloadReceipt | CodingAgentReceipt
 
 export interface WorkspaceView {
   fleet: FleetReceipt[]

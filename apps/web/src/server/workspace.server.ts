@@ -4,7 +4,7 @@ import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import type { EvidenceRef, InvestigationView, StartInvestigation } from '../../../../packages/contracts/src/index'
-import type { FleetReceipt, WorkspaceView } from '../workspace'
+import type { FleetReceipt, WorkloadReceipt, WorkspaceView } from '../workspace'
 
 export const approvedQuestion = 'What does the current evidence indicate for the RUNOPS demonstration workload?'
 const refPattern = /^[a-zA-Z0-9_-]{1,80}$/
@@ -217,14 +217,23 @@ async function readFleet(config: WorkspaceConfig): Promise<FleetReceipt[]> {
   try {
     const feed = record(await privateJson(config.fleetFile))
     if (feed?.ownerQuickUserArn !== config.ownerQuickUserArn || !Array.isArray(feed.receipts) || feed.receipts.length > 30) return []
-    return feed.receipts.flatMap(value => {
+    return feed.receipts.flatMap<FleetReceipt>(value => {
       const receipt = record(value)
-      if (!receipt || receipt.targetRef !== config.boundCase.targetRef || !cleanText(receipt.summary)
-        || !observedAt(receipt.observedAt) || !['registry', 'runtime_probe'].includes(String(receipt.source))
+      if (!receipt || !observedAt(receipt.observedAt)) return []
+      if (receipt.source === 'coding_agent_insights') {
+        if (receipt.role !== 'Infrastructure verification' || receipt.assignment !== 'RUNOPS'
+          || receipt.verifiedSeries !== 6) return []
+        return [{
+          source: receipt.source, observedAt: receipt.observedAt, role: receipt.role,
+          assignment: receipt.assignment, verifiedSeries: receipt.verifiedSeries,
+        }]
+      }
+      if (receipt.targetRef !== config.boundCase.targetRef || !cleanText(receipt.summary)
+        || (receipt.source !== 'registry' && receipt.source !== 'runtime_probe')
         || typeof receipt.state !== 'string' || !states.includes(receipt.state)) return []
       return [{
-        source: receipt.source as FleetReceipt['source'],
-        observedAt: receipt.observedAt, state: receipt.state as FleetReceipt['state'], summary: receipt.summary,
+        source: receipt.source,
+        observedAt: receipt.observedAt, state: receipt.state as WorkloadReceipt['state'], summary: receipt.summary,
       }]
     })
   } catch {
