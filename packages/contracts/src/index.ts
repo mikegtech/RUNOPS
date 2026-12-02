@@ -33,6 +33,8 @@ export interface SupervisorRecommendation {
   investigationId: string;
   disposition: 'observe' | 'ask_for_evidence' | 'propose_quarantine';
   explanation: string;
+  /** Legacy views may omit the origin. The application displays a deterministic summary. */
+  explanationOrigin?: 'runops_normalized';
   evidenceIds: string[];
 }
 
@@ -43,6 +45,16 @@ export interface InvestigationView {
   evidence: EvidenceRef[];
   recommendation?: SupervisorRecommendation;
 }
+
+/** Server-to-server input supplied after authenticating and binding the operator's case. */
+export interface ManagedInvestigationRequest {
+  ownerSubject: string;
+  caseKey: string;
+  input: StartInvestigation;
+}
+
+/** Runs a fresh managed investigation. Provider receipts and identities stay private. */
+export type ManagedInvestigationRunner = (request: ManagedInvestigationRequest) => Promise<InvestigationView>;
 
 export interface ControlPlan {
   investigationId: string;

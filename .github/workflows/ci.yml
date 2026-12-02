@@ -40,14 +40,14 @@ jobs:
           fi
       - name: Check Registry context
         run: |
-          if [[ -f services/context/registry.test.ts ]]; then
+          if compgen -G 'services/context/*.test.ts' > /dev/null; then
             compiler="$RUNNER_TEMP/context-compiler"
             output="$RUNNER_TEMP/context-tests"
             npm install --prefix "$compiler" --ignore-scripts --no-audit --no-fund typescript@5.9.3 @types/node@24.10.1
             "$compiler/node_modules/.bin/tsc" --module NodeNext --target ES2022 --strict \
               --noUncheckedIndexedAccess --skipLibCheck --typeRoots "$compiler/node_modules/@types" \
-              --outDir "$output" services/context/registry.test.ts
-            node --test "$output/services/context/registry.test.js"
+              --outDir "$output" services/context/*.test.ts
+            node --test "$output"/services/context/*.test.js
           fi
       - name: Check independent authorization
         run: |
@@ -56,7 +56,9 @@ jobs:
           fi
       - name: Check infrastructure files without AWS access
         run: |
-          if [[ -f infra/aws_preflight.py ]]; then
-            python3 -m py_compile infra/aws_preflight.py
+          if [[ -d infra ]]; then
+            python3 -m compileall -q infra
+          fi
+          if [[ -f infra/codex-metrics-writer-policy.json ]]; then
             python3 -m json.tool infra/codex-metrics-writer-policy.json > /dev/null
           fi
