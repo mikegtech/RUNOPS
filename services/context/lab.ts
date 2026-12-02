@@ -3,7 +3,7 @@ import { readPinnedRunbook } from './runbook.js';
 import type { RunbookTopic } from './contract.js';
 
 type GatewayDependencies = Parameters<typeof createGatewayHandler>[0];
-type PrivateTrialLease = NonNullable<Awaited<ReturnType<GatewayDependencies['authorizeScope']>>> &
+export type PrivateTrialLease = NonNullable<Awaited<ReturnType<GatewayDependencies['authorizeScope']>>> &
   Pick<GatewayDependencies, 'gatewayId' | 'targetId' | 'targetName'> & { mode: 'single-investigation-lab' };
 type PackagedRunbook = {
   approval: NonNullable<Parameters<typeof readPinnedRunbook>[1]>;
@@ -17,6 +17,15 @@ const leaseRefs = [
 const leaseFieldCount = leaseRefs.length + 3;
 const maxLeaseMs = 10 * 60_000;
 
+export function isTrialReference(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+}
+
+export function isActiveTrialWindow(startsAtMs: number, expiresAtMs: number, now: number): boolean {
+  return Number.isSafeInteger(startsAtMs) && Number.isSafeInteger(expiresAtMs) &&
+    startsAtMs >= 0 && startsAtMs <= now && now < expiresAtMs && expiresAtMs - startsAtMs <= maxLeaseMs;
+}
+
 function loadPrivateTrialLease(serialized: string | undefined): PrivateTrialLease | undefined {
   if (!serialized) return;
   let value: unknown;
@@ -29,16 +38,9 @@ function loadPrivateTrialLease(serialized: string | undefined): PrivateTrialLeas
   const lease = value as Record<string, unknown>;
   const { startsAtMs, expiresAtMs } = lease;
   if (lease.mode !== 'single-investigation-lab' || Object.keys(lease).length !== leaseFieldCount ||
-      !leaseRefs.every(key => {
-        const ref = lease[key];
-        return Object.hasOwn(lease, key) && typeof ref === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(ref);
-      }) ||
-      typeof startsAtMs !== 'number' || !Number.isSafeInteger(startsAtMs) ||
-      typeof expiresAtMs !== 'number' || !Number.isSafeInteger(expiresAtMs)) {
-    return;
-  }
-  const now = Date.now();
-  if (startsAtMs < 0 || startsAtMs > now || expiresAtMs <= now || expiresAtMs - startsAtMs > maxLeaseMs) {
+      !leaseRefs.every(key => Object.hasOwn(lease, key) && isTrialReference(lease[key])) ||
+      typeof startsAtMs !== 'number' || typeof expiresAtMs !== 'number' ||
+      !isActiveTrialWindow(startsAtMs, expiresAtMs, Date.now())) {
     return;
   }
   // Count member separators outside strings to catch duplicate fields hidden by JSON.parse.
@@ -96,6 +98,8 @@ export function createPrivateTrialHandler(
       await writeEvidenceLog(JSON.stringify({
         evidenceId: evidence.evidenceId,
         tool,
+        source: evidence.source,
+        summary: evidence.summary,
         observedAt: evidence.observedAt,
         investigationId,
         targetRef,
