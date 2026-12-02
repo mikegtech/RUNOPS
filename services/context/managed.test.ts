@@ -53,6 +53,12 @@ function fixture() {
       return true;
     },
     async readLease() { return binding; },
+    async readAdmittedState(staged) {
+      deepStrictEqual(staged.input, request.input);
+      equal(staged.ownerSubject, request.ownerSubject);
+      equal(staged.caseKey, request.caseKey);
+      return structuredClone({ activation: state.grant, receipt: privateReceipt, binding });
+    },
     async closeLease(expected) {
       state.closeAttempts += 1;
       if (binding === expected) binding = undefined;
@@ -62,7 +68,20 @@ function fixture() {
       return state.evidence;
     },
   };
-  return { backend, state, hooks: createManagedContextHooks(backend) };
+  return { backend, state, hooks: createManagedContextHooks(backend),
+    changeEffectiveBinding(next: ManagedContextBinding | undefined) { binding = next; },
+    changeReceipt(next: ManagedContextReceipt) { privateReceipt = next; },
+  };
+}
+
+function rowFor(operatorRef: string): ManagedContextEvidence {
+  return { ...candidate, investigationId, targetRef, operatorRef, privateSessionRef: scope.sessionId };
+}
+
+function signal() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(done => { resolve = done; });
+  return { promise, resolve };
 }
 
 test('authorizes one exact staged request only during its approved window', async t => {
@@ -114,9 +133,11 @@ test('rolls back an ambiguous install and mismatched read-back and detects an un
         throw new Error('Synthetic lost acknowledgement');
       };
     } else if (problem === 'mismatched read-back') {
-      backend.readLease = async () => {
-        const actual = await read();
-        return actual && { ...actual, lease: { ...actual.lease, gatewayId: 'alternate-gateway' } };
+      const snapshot = backend.readAdmittedState;
+      backend.readAdmittedState = async staged => {
+        const state = await snapshot(staged);
+        const actual = state.binding;
+        return { ...state, binding: actual && { ...actual, lease: { ...actual.lease, gatewayId: 'alternate-gateway' } } };
       };
     } else {
       backend.closeLease = async () => { state.closeAttempts += 1; };
@@ -155,14 +176,14 @@ test('retires an installation that becomes verifiable only after the admission d
   let clock = now;
   t.mock.method(Date, 'now', () => clock);
   const { hooks, backend, state } = fixture();
-  const read = backend.readLease;
-  backend.readLease = async () => {
+  const read = backend.readAdmittedState;
+  backend.readAdmittedState = async staged => {
     clock = scope.acceptedExpiresAtMs;
-    return read();
+    return read(staged);
   };
   await hooks.recordPrivateReceipt(request, receipt);
   await rejects(hooks.bind(scope), /installation was not verified/);
-  equal(await read(), undefined);
+  equal(await backend.readLease(), undefined);
   equal(state.closeAttempts, 1);
 });
 
@@ -175,7 +196,7 @@ test('verifies only one exact independent ledger row in the active operator and 
   equal(await hooks.verifyEvidence(scope, candidate), false);
   equal(state.ledgerReads, 0);
   await hooks.recordPrivateReceipt(request, turn);
-  const row = { ...candidate, investigationId, targetRef, operatorRef: lease.operatorRef, privateSessionRef: scope.sessionId };
+  const row = rowFor(lease.operatorRef);
   state.evidence = [row];
   equal(await hooks.verifyEvidence(scope, candidate), true);
   equal(await hooks.verifyEvidence({ ...scope, sessionId: 'alternate-session' }, candidate), false);
@@ -197,4 +218,91 @@ test('verifies only one exact independent ledger row in the active operator and 
   };
   equal(await hooks.verifyEvidence(scope, candidate), false);
   await lease.close();
+});
+
+test('denies a lease torn down while the handoff read-back is pending', async t => {
+  t.mock.method(Date, 'now', () => now);
+  const { hooks, backend, changeEffectiveBinding } = fixture();
+  const waiting = signal();
+  const resume = signal();
+  const read = backend.readAdmittedState;
+  backend.readAdmittedState = async staged => {
+    waiting.resolve();
+    await resume.promise;
+    return read(staged);
+  };
+  await hooks.recordPrivateReceipt(request, receipt);
+  const opening = hooks.bind(scope);
+  await waiting.promise;
+  changeEffectiveBinding(undefined);
+  resume.resolve();
+  await rejects(opening, /installation was not verified/);
+  equal(await backend.readLease(), undefined);
+});
+
+test('denies the broker post-bind dispatch check after effective teardown', async t => {
+  t.mock.method(Date, 'now', () => now);
+  const { hooks, changeEffectiveBinding } = fixture();
+  await hooks.recordPrivateReceipt(request, receipt);
+  await hooks.bind(scope);
+  equal((await hooks.authorize(request))?.investigationId, investigationId);
+  changeEffectiveBinding(undefined);
+  equal(await hooks.authorize(request), undefined);
+});
+
+test('denies evidence when the effective binding changes the admitted deadline', async t => {
+  let clock = now;
+  t.mock.method(Date, 'now', () => clock);
+  const { hooks, backend, state, changeEffectiveBinding } = fixture();
+  await hooks.recordPrivateReceipt(request, receipt);
+  const lease = await hooks.bind(scope);
+  const binding = await backend.readLease();
+  if (!binding) throw new Error('Missing synthetic binding');
+  await hooks.recordPrivateReceipt(request, turn);
+  state.evidence = [rowFor(lease.operatorRef)];
+  changeEffectiveBinding({ ...binding, lease: { ...binding.lease, expiresAtMs: lease.expiresAtMs + 1 } });
+  equal(await hooks.verifyEvidence(scope, candidate), false);
+  clock = lease.expiresAtMs;
+  equal(await hooks.verifyEvidence(scope, candidate), false);
+  equal(state.ledgerReads, 0);
+});
+
+test('revalidates closure, owner activation and the same turn after independent evidence I/O', async t => {
+  t.mock.method(Date, 'now', () => now);
+  for (const change of ['effective teardown', 'local close', 'grant revocation', 'changed turn']) {
+    const { hooks, backend, state, changeEffectiveBinding, changeReceipt } = fixture();
+    await hooks.recordPrivateReceipt(request, receipt);
+    const lease = await hooks.bind(scope);
+    await hooks.recordPrivateReceipt(request, turn);
+    state.evidence = [rowFor(lease.operatorRef)];
+    const waiting = signal();
+    const resume = signal();
+    const read = backend.readEvidence;
+    backend.readEvidence = async (binding, evidenceId) => {
+      const rows = await read(binding, evidenceId);
+      waiting.resolve();
+      await resume.promise;
+      return rows;
+    };
+    const verification = hooks.verifyEvidence(scope, candidate);
+    await waiting.promise;
+    const finishClose = signal();
+    let closing: Promise<void> | undefined;
+    if (change === 'effective teardown') changeEffectiveBinding(undefined);
+    if (change === 'local close') {
+      const close = backend.closeLease;
+      backend.closeLease = async binding => {
+        await finishClose.promise;
+        await close(binding);
+      };
+      closing = lease.close();
+    }
+    if (change === 'grant revocation') state.grant = undefined;
+    if (change === 'changed turn') changeReceipt({ ...turn, turnId: 'alternate-turn' });
+    resume.resolve();
+    equal(await verification, false, change);
+    finishClose.resolve();
+    await closing;
+    equal(state.ledgerReads, 1);
+  }
 });
