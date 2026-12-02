@@ -1,13 +1,14 @@
 import { useNavigate, useRouterState } from '@tanstack/react-router'
-import { useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import type { SessionView } from '../experience'
 import { Badge, Button, Empty, PageHeading, Panel, RecordButton, RecordLink, useProduct } from '../product/components'
 import { TopologyArt } from '../product/charts'
 import { Icon } from '../product/icons'
 import { destinationName, isDestination, routePath, type ProductLocation } from '../product/routes'
 import { ProductShell } from '../product/shell'
+import { quickContentObservation, type Qualification } from '../product/help/qualification'
 import { QuickAssistant } from './quick-assistant'
-import { experienceRequest } from './session'
+import { experienceRequest, operatorSessionSignal, updateOperatorSession } from './session'
 import { OperatorPages } from './pages'
 
 function pathLocation(path: string): ProductLocation | undefined {
@@ -23,61 +24,103 @@ export function OperatorApp() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [loopback, setLoopback] = useState(false)
-  const [quickReady, setQuickReady] = useState(false)
+  const [quickReady, setQuickReady] = useState<string>()
+  const [authEpoch, setAuthEpoch] = useState(0)
+  const revision = useRef(0)
+  const activeScope = useRef<string>(undefined)
+  const isScopeCurrent = useCallback((scope: string) => activeScope.current === scope, [])
+  const adoptSession = useCallback((next: SessionView) => {
+    const scope = next.signedIn ? next.learningScope : undefined
+    if (activeScope.current !== scope) setQuickReady(undefined)
+    activeScope.current = scope
+    setSession(next)
+  }, [])
+  const onReady = useCallback((ready: boolean) => setQuickReady(ready ? new Date().toISOString() : undefined), [])
   const path = useRouterState({ select: current => current.location.pathname })
   const navigate = useNavigate()
   const location = pathLocation(path)
 
+  const invalidateSession = useCallback((scope?: string) => {
+    if (scope && activeScope.current !== scope) return
+    revision.current++
+    activeScope.current = undefined
+    setQuickReady(undefined)
+    setSession(undefined)
+    setAuthEpoch(previous => previous + 1)
+  }, [])
+
+  useEffect(() => {
+    const invalidate = (event: StorageEvent) => {
+      if (event.key === operatorSessionSignal) invalidateSession()
+    }
+    window.addEventListener('storage', invalidate)
+    return () => window.removeEventListener('storage', invalidate)
+  }, [invalidateSession])
+
   useEffect(() => {
     const controller = new AbortController()
+    const captured = revision.current
     setLoopback(window.location.hostname === 'localhost')
-    experienceRequest<SessionView>(undefined, controller.signal).then(setSession).catch(() => {
-      if (!controller.signal.aborted) setError('The operator workspace is unavailable.')
+    experienceRequest<SessionView>(undefined, controller.signal).then(result => {
+      if (!controller.signal.aborted && captured === revision.current) adoptSession(result)
+    }).catch(() => {
+      if (!controller.signal.aborted && captured === revision.current) setError('The operator workspace is unavailable.')
     })
     return () => controller.abort()
-  }, [])
+  }, [authEpoch, adoptSession])
 
   const live = session?.signedIn && !session.preview
   useEffect(() => {
-    if (!live || busy) return
+    if (!session?.signedIn || busy) return
     let controller: AbortController | undefined
     const timer = window.setInterval(() => {
       if (controller) return
       const active = new AbortController()
+      const captured = revision.current
       controller = active
       experienceRequest<SessionView>(undefined, active.signal).then((result) => {
-        if (!active.signal.aborted) setSession(result)
+        if (!active.signal.aborted && captured === revision.current) adoptSession(result)
       }).catch(() => {
-        if (!active.signal.aborted) setSession(prior => prior?.signedIn ? { ...prior, workspace: undefined } : prior)
+        if (!active.signal.aborted && captured === revision.current) setSession(prior => prior?.signedIn ? { ...prior, workspace: undefined } : prior)
       }).finally(() => { controller = undefined })
     }, 5000)
     return () => {
       clearInterval(timer)
       controller?.abort()
     }
-  }, [live, busy])
+  }, [session?.signedIn, busy, authEpoch, adoptSession])
 
   async function signIn(preview: boolean, event?: FormEvent<HTMLFormElement>) {
     event?.preventDefault()
     const accessCode = event && new FormData(event.currentTarget).get('code')
+    const captured = ++revision.current
     setBusy(true)
     setError('')
     try {
-      setSession(await experienceRequest<SessionView>({ action: 'sign-in', accessCode, preview }))
+      const result = await updateOperatorSession<SessionView>({ action: 'sign-in', accessCode, preview })
+      if (captured === revision.current) adoptSession(result)
+      else setAuthEpoch(previous => previous + 1)
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Operator sign-in was unavailable.')
+      if (captured === revision.current) setError(failure instanceof Error ? failure.message : 'Operator sign-in was unavailable.')
     } finally {
       setBusy(false)
     }
   }
 
   async function signOut() {
+    const captured = ++revision.current
+    activeScope.current = undefined
     setBusy(true)
     setError('')
     try {
-      setSession(await experienceRequest<SessionView>({ action: 'sign-out' }))
+      const result = await updateOperatorSession<SessionView>({ action: 'sign-out' })
+      if (captured === revision.current) adoptSession(result)
+      else setAuthEpoch(previous => previous + 1)
     } catch {
-      setError('Could not sign out.')
+      if (captured === revision.current) {
+        if (session) adoptSession(session)
+        setError('Could not sign out.')
+      }
     } finally {
       setBusy(false)
     }
@@ -86,11 +129,21 @@ export function OperatorApp() {
   const workspace = session?.signedIn ? session.workspace : undefined
   const scope = workspace?.localReadOnlyPreview ? 'Local read-only preview' : 'Private operations'
   const recordName = location?.record && location.section === 'investigations' ? 'Investigation ' + location.record : undefined
-  const shell = <ProductShell key={session?.signedIn ? session.preview ? 'preview' : 'operator' : 'signed-out'} mode="operator"
+  const learningScope = session?.signedIn ? session.learningScope : undefined
+  const qualifications: Qualification[] = quickReady && learningScope ? [quickContentObservation(quickReady)] : []
+  const scoped = workspace?.investigation
+  if (scoped?.source === 'managed_bma' && scoped.execution === 'completed' && scoped.observedAt && scoped.view.evidence.length) {
+    qualifications.push({ id: 'operator-scope-bma', integration: 'bma', capability: 'Current scoped managed investigation',
+      state: 'Available and independently verified', scope: 'Authorized operator investigation', observedOn: scoped.observedAt,
+      source: { label: 'Managed investigation evidence verifier' }, summary: 'The current scoped result includes independently verified evidence.', mode: 'operator' })
+  }
+  const shell = <ProductShell key={learningScope ?? 'signed-out'} mode="operator" qualifications={qualifications}
     location={location ?? { section: 'overview' }} recordName={recordName} environment={scope}
+    helpRecord={location?.section === 'agents' && location.record === 'scoped-workload' ? { provider: 'agentcore-runtime', type: 'runtime-agent' } : undefined}
     navigate={target => { void navigate({ to: routePath(target) }) }} url={routePath}
     signOut={session?.signedIn ? signOut : undefined}
-    assistant={props => <QuickAssistant {...props} workspace={workspace} available={Boolean(live)} busy={busy} onReady={setQuickReady} />}>
+    assistant={props => <QuickAssistant {...props} workspace={workspace} available={Boolean(live)} busy={busy} onReady={onReady}
+      learningScope={learningScope} isScopeCurrent={isScopeCurrent} invalidateSession={invalidateSession} />}>
     {error && <p role="alert" className="operator-alert">{error}</p>}
     {!session?.signedIn ? <>
       <PageHeading title="Operator sign-in" description="Access the private RUNOPS workspace and its scoped evidence." />
@@ -103,7 +156,7 @@ export function OperatorApp() {
           </form> : <Empty title="Private authentication required">Contact the workspace owner for authorized access.</Empty>}
       </Panel>
     </> : location ? location.section === 'overview' && !location.record
-      ? <OperatorOverview session={session} /> : <OperatorPages location={location} session={session} quickReady={quickReady} /> : <>
+      ? <OperatorOverview session={session} /> : <OperatorPages location={location} session={session} /> : <>
       <PageHeading title="Page unavailable" description="This route is unavailable in the RUNOPS workspace." />
       <Empty title="Open a workspace"><RecordLink section="overview" title="Return to overview" subtitle="Operations overview" icon="overview" /></Empty>
     </>}

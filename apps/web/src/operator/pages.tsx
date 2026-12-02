@@ -1,9 +1,9 @@
 import { useState, type FormEvent } from 'react'
 import { scenarios, type InvestigationReservation, type Scenario, type SessionView } from '../experience'
 import { Badge, Button, Callout, Empty, Facts, Navigate, PageHeading, Panel, RecordButton, RecordLink, SimulationLabel, useProduct } from '../product/components'
-import { Connections, type Capability } from '../product/connections'
+import { Connections } from '../product/connections'
 import { destinationName, type ProductLocation } from '../product/routes'
-import type { FleetReceipt, WorkspaceInvestigation, WorkspaceView } from '../workspace'
+import type { WorkspaceInvestigation, WorkspaceView } from '../workspace'
 import { experienceRequest } from './session'
 
 const sources = {
@@ -20,46 +20,9 @@ const utc = (value: string) => new Date(value).toISOString().slice(0, 16).replac
 const sourceOf = (view: WorkspaceInvestigation) => view.source === 'retained_live_bma'
   ? 'Recorded and independently verified' : view.source === 'managed_bma' ? 'Live observation' : 'Unavailable'
 
-function connectionRecords(workspace: WorkspaceView | undefined, quickReady: boolean): Capability[] {
-  const receipts = workspace?.fleet ?? []
-  const view = workspace?.investigation?.source === 'retained_live_bma' ? workspace.investigation
-    : workspace?.retainedInvestigation ?? (workspace?.investigation?.source === 'managed_bma' ? workspace.investigation : undefined)
-  const evidence = (source: FleetReceipt['source']) => receipts.find(row => row.source === source)
-  const runtime = evidence('runtime_probe')
-  const registry = evidence('registry')
-  const insights = evidence('coding_agent_insights')
-  return [
-    { name: 'Amazon Quick', classification: quickReady ? 'Live observation' : 'Unavailable',
-      detail: quickReady ? 'The registered-user frame reported Chat content ready. Native Quick OAuth and the managed tool journey remain unqualified.'
-        : 'Use the registered-user assistant to verify readiness. Native Quick OAuth and the complete managed tool journey remain unqualified.',
-      source: quickReady ? 'Quick Chat readiness callback' : undefined },
-    { name: 'Bedrock Managed Agents', classification: view ? sourceOf(view) : 'Unavailable',
-      detail: view ? 'Scoped RUNOPS Supervisor investigation · openai.gpt-5.6-luna.' : 'An owner-bound managed result is unavailable.',
-      source: view?.source === 'retained_live_bma' ? 'Retained managed investigation' : view ? 'Fresh managed investigation' : undefined,
-      observedAt: view?.observedAt ? utc(view.observedAt) : undefined },
-    { name: 'AgentCore Runtime', classification: runtime ? 'Recorded and independently verified' : 'Unavailable',
-      detail: runtime?.source === 'runtime_probe' ? runtime.summary : 'A scoped Runtime receipt is unavailable.',
-      source: runtime ? 'Scoped Runtime probe' : undefined, observedAt: runtime ? utc(runtime.observedAt) : undefined },
-    { name: 'AgentCore Gateway', classification: view?.view.evidence.length ? 'Recorded and independently verified' : 'Unavailable',
-      detail: view?.view.evidence.length ? 'The authorized managed investigation includes verified scoped evidence. The separate Quick transport remains gated.'
-        : 'A scoped evidence receipt is unavailable.' },
-    { name: 'Agent Registry', classification: registry ? 'Recorded and independently verified' : 'Unavailable',
-      detail: registry?.source === 'registry' ? registry.summary : 'A scoped Registry record is unavailable.',
-      source: registry ? 'Scoped Registry inventory' : undefined, observedAt: registry ? utc(registry.observedAt) : undefined },
-    { name: 'CloudWatch Omni', classification: 'Unavailable', detail: 'Authorized trace forwarding and direct trace visibility remain unverified.' },
-    { name: 'Coding Agent Insights', classification: insights ? 'Recorded and independently verified' : 'Unavailable',
-      detail: insights?.source === 'coding_agent_insights' ? insights.verifiedSeries + ' positive token series independently verified by a scoped CloudWatch query.'
-        : 'A scoped coding-agent observation is unavailable.', source: insights ? sources.coding_agent_insights : undefined,
-      observedAt: insights ? utc(insights.observedAt) : undefined },
-    { name: 'AWS Continuum', classification: 'Preview access pending', detail: 'The workspace does not have authorized preview evidence.' },
-    { name: 'Agent Control Platform', classification: 'Not configured', detail: 'An independently qualified integration is unavailable.' },
-    { name: 'Governed Delivery Board', classification: 'Not configured', detail: 'An independently qualified work transport is unavailable.' },
-  ]
-}
-
 type SignedSession = Extract<SessionView, { signedIn: true }>
 
-export function OperatorPages({ location, session, quickReady }: { location: ProductLocation; session: SignedSession; quickReady: boolean }) {
+export function OperatorPages({ location, session }: { location: ProductLocation; session: SignedSession }) {
   const { section, record } = location
   const { workspace } = session
   const { ask, dialog, dismiss, theme, setTheme } = useProduct()
@@ -120,7 +83,7 @@ export function OperatorPages({ location, session, quickReady }: { location: Pro
       return <><PageHeading title="Assistant" description="Use the authorized Amazon Quick workspace." />
         <Button icon="assistant" variant="primary" onClick={() => ask()}>Open RUNOPS Assistant</Button></>
     case 'connections':
-      return <Connections records={connectionRecords(workspace, quickReady)} />
+      return <Connections />
     case 'settings':
       return <><PageHeading title="Settings" description="Operator preferences and integration status." />
         <div className="twocol"><Panel title="Operator preferences">

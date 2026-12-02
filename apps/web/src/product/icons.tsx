@@ -249,6 +249,12 @@ const symbols = {
       <path d="M9 9a3 3 0 0 1 6 0c0 2-3 2.2-3 5m0 2v1" />
     </>
   ),
+  info: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 11v6m0-10v1" />
+    </>
+  ),
   logout: (
     <>
       <path d="M10 3H4v18h6m-1-9h12m-4-4 4 4-4 4" />

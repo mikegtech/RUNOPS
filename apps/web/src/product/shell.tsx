@@ -1,6 +1,10 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Box, Button, Facts, IconButton, ProductContext, SimulationLabel, type ProductActions } from './components'
 import { Icon, ProductMark } from './icons'
+import { HelpDrawer, type HelpSelection, type HelpTourStop } from './help/drawer'
+import { contextLabel, type HelpContext, type HelpRecord, type ObservabilityMetric } from './help/context'
+import type { IntegrationId } from './help/catalog'
+import type { Qualification } from './help/qualification'
 import { destinationName, destinations, primaryDestinations, routePath, type ProductLocation, type ProductMode, type Theme } from './routes'
 
 export interface AssistantContext {
@@ -18,6 +22,8 @@ interface ShellProps {
   mode: ProductMode
   location: ProductLocation
   recordName?: string
+  helpRecord?: HelpRecord
+  qualifications?: Qualification[]
   navigate(route: ProductLocation): void
   url(route: ProductLocation): string
   assistant(props: AssistantContentProps): ReactNode
@@ -25,6 +31,7 @@ interface ShellProps {
   name?: string
   signOut?: () => void
   paused?: boolean
+  demonstrationJourney?: ReactNode
   search?: (query: string) => { name: string; description: string; location: ProductLocation }[]
   theme?: Theme
   onTheme?: (value: Theme) => void
@@ -57,11 +64,22 @@ export function ProductShell(props: ShellProps) {
   const [expanded, setExpanded] = useState(false)
   const [assistantContext, setAssistantContext] = useState<AssistantContext>()
   const [requestedPrompt, setRequestedPrompt] = useState<AssistantContentProps['requestedPrompt']>()
+  const [helpStatus, setHelpStatus] = useState<'closed' | 'open' | 'minimized'>('closed')
+  const [helpContext, setHelpContext] = useState<HelpContext>()
+  const [helpSelection, setHelpSelection] = useState<HelpSelection>({ tab: 'resources' })
+  const [helpMetric, setHelpMetric] = useState<ObservabilityMetric>('execution-success')
+  const helpElement = useRef<HTMLDialogElement>(null)
+  const helpButton = useRef<HTMLButtonElement>(null)
+  const helpOpener = useRef<HTMLElement | null>(null)
+  const helpFromAssistant = useRef(false)
+  const helpReturnDialog = useRef<DialogModel>(undefined)
+  const tourTarget = useRef<HelpTourStop>(undefined)
   const dialogElement = useRef<HTMLDialogElement>(null)
   const drawerElement = useRef<HTMLDialogElement>(null)
   const dialogOpener = useRef<HTMLElement | null>(null)
   const drawerOpener = useRef<HTMLElement | null>(null)
   const assistantClose = useRef<HTMLButtonElement>(null)
+  const assistantLearningContext = useRef<HelpContext>(undefined)
   const workspaceElement = useRef<HTMLElement>(null)
   const requestedLocation = useRef<string>(undefined)
   const sequence = useRef(0)
@@ -113,14 +131,97 @@ export function ProductShell(props: ShellProps) {
   }
 
   function ask(prompt?: string, resume = false) {
+    if (helpElement.current?.open) {
+      helpElement.current.close()
+      setHelpStatus('minimized')
+    }
     if (!resume && !drawerElement.current?.open && document.activeElement instanceof HTMLElement) drawerOpener.current = document.activeElement
     if (dialogElement.current?.open) closeDialog()
     if (!resume || !assistantContext) {
       setAssistantContext({ location, name: recordName ?? destinationName(location.section) })
+      assistantLearningContext.current = learningContext()
       setRequestedPrompt(undefined)
     }
     if (prompt) setRequestedPrompt({ text: prompt, serial: ++sequence.current })
     setDrawer('open')
+  }
+
+  function learningContext(target = location, selected?: IntegrationId, metric = helpMetric): HelpContext {
+    const current = routePath(target) === routePath(location)
+    return { mode, workspace, environment, location: target, recordName: current ? recordName : undefined,
+      record: current ? props.helpRecord : undefined, metric: target.section === 'observability' ? metric : undefined, integration: selected }
+  }
+
+  function openHelp(options?: { integration?: IntegrationId; general?: boolean; fromAssistant?: boolean; resume?: boolean; metric?: ObservabilityMetric }) {
+    if (props.paused) return
+    const resume = (options?.resume || (options?.fromAssistant && helpStatus === 'minimized'))
+      && helpContext && routePath(helpContext.location) === routePath(location)
+    if (resume && options?.fromAssistant) helpFromAssistant.current = true
+    if (!resume) {
+      helpOpener.current = dialogElement.current?.open ? dialogOpener.current : document.activeElement instanceof HTMLElement ? document.activeElement : null
+      helpReturnDialog.current = options?.integration && dialogElement.current?.open ? dialog : undefined
+      helpFromAssistant.current = Boolean(options?.fromAssistant)
+      const snapshot = (options?.fromAssistant ? assistantLearningContext.current : undefined)
+        ?? learningContext(location, options?.integration, options?.metric)
+      setHelpContext(snapshot)
+      setHelpSelection({ tab: options?.general ? 'general' : 'resources', service: options?.integration })
+    }
+    if (dialogElement.current?.open) closeDialog()
+    if (drawerElement.current?.open) {
+      drawerElement.current.close()
+      setDrawer('minimized')
+      setRequestedPrompt(undefined)
+    }
+    // Open synchronously after closing the other drawer so native modal focus is unambiguous.
+    setHelpStatus('open')
+  }
+
+  function closeHelp(minimize = false, restore = true) {
+    helpElement.current?.close()
+    setHelpStatus(minimize ? 'minimized' : 'closed')
+    if (!restore) return
+    if (!minimize && helpReturnDialog.current) {
+      setDialog(helpReturnDialog.current)
+      helpReturnDialog.current = undefined
+      return
+    }
+    const opener = helpOpener.current
+    const focus = opener?.isConnected && opener.getClientRects().length ? opener
+      : helpButton.current?.getClientRects().length ? helpButton.current : workspaceElement.current
+    focus?.focus({ preventScroll: true })
+  }
+
+  useEffect(() => {
+    if (helpStatus !== 'open') return
+    openNative(helpElement.current)
+    helpElement.current?.querySelector<HTMLButtonElement>('[aria-label="Close Help"]')?.focus({ preventScroll: true })
+  }, [helpStatus, helpContext])
+
+  function operationalFromHelp() {
+    const restoreAssistant = helpFromAssistant.current && assistantContext
+    closeHelp(true, false)
+    setRequestedPrompt(undefined)
+    if (restoreAssistant) {
+      setDrawer('open')
+    } else {
+      drawerOpener.current = helpOpener.current
+      const snapshot = helpContext ?? learningContext()
+      assistantLearningContext.current = snapshot
+      setAssistantContext({ location: snapshot.location, name: contextLabel(snapshot) })
+      setDrawer('open')
+    }
+  }
+
+  function tour(stop: HelpTourStop) {
+    if (stop.metric) setHelpMetric(stop.metric)
+    if (routePath(stop.route) === routePath(location)) {
+      setHelpContext(learningContext(location, stop.integration, stop.metric))
+      setHelpSelection({ tab: 'resources', service: stop.integration })
+      return
+    }
+    tourTarget.current = stop
+    closeHelp(false, false)
+    go(stop.route)
   }
 
   useEffect(() => {
@@ -149,6 +250,7 @@ export function ProductShell(props: ShellProps) {
     }
     if (dialogElement.current?.open) closeDialog()
     if (drawerElement.current?.open) closeAssistant()
+    if (helpElement.current?.open) closeHelp(false, false)
     const path = routePath(target)
     if (path === routePath(location)) workspaceElement.current?.focus({ preventScroll: true })
     else requestedLocation.current = path
@@ -162,22 +264,39 @@ export function ProductShell(props: ShellProps) {
   }, [location.section, location.record])
 
   useEffect(() => {
+    const stop = tourTarget.current
+    if (stop && routePath(stop.route) === routePath(location)) {
+      tourTarget.current = undefined
+      openHelp({ integration: stop.integration, metric: stop.metric })
+    } else if (helpStatus === 'open' && helpContext && routePath(helpContext.location) !== routePath(location)) {
+      openHelp()
+    }
+  }, [location.section, location.record])
+
+  useEffect(() => {
     if (!props.paused && location.section === 'assistant' && drawer === 'closed') ask()
     // Open once for a direct Assistant route.
   }, [location.section])
 
   useEffect(() => {
     const onSearch = (event: KeyboardEvent) => {
-      if (!props.paused && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && drawer !== 'open') {
+      const editable = event.target instanceof HTMLElement && (event.target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target.tagName))
+      if (!props.paused && event.key === '?' && !editable && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault()
+        if (!helpElement.current?.open) openHelp({ fromAssistant: Boolean(drawerElement.current?.open) })
+        return
+      }
+      if (!props.paused && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && drawer !== 'open' && helpStatus !== 'open') {
         event.preventDefault()
         showDialog('Search workspace', <SearchResults search={props.search} go={go} />)
       }
     }
     window.addEventListener('keydown', onSearch)
     return () => window.removeEventListener('keydown', onSearch)
-  }, [drawer, props.search, props.paused, location])
+  }, [drawer, helpStatus, helpMetric, workspace, environment, recordName, props.helpRecord, props.search, props.paused, location, dialog])
 
-  const actions: ProductActions = { mode, location, workspace, environment, theme, setTheme, go, url, ask, dialog: showDialog, dismiss: closeDialog, notify: setToast }
+  const actions: ProductActions = { mode, location, workspace, environment, theme, setTheme, go, url, ask, openHelp, helpMetric, setHelpMetric,
+    qualifications: props.qualifications ?? [], dialog: showDialog, dismiss: closeDialog, notify: setToast }
   const appearance = () => showDialog('Appearance', <div className="menulist">
     {(['light', 'dark'] as const).map(value => <button key={value} type="button" aria-pressed={value === theme}
       onClick={() => { setTheme(value); closeDialog() }}><Icon name="sun" size={16} />{value === 'light' ? 'Light' : 'Dark'}</button>)}
@@ -190,8 +309,7 @@ export function ProductShell(props: ShellProps) {
     <Facts values={[[ 'Operator', name ], ['Workspace', workspace], ['Session', mode === 'showcase' ? 'Local synthetic session' : 'Private operator session']]} />
     <div className="actions"><Button onClick={switchWorkspace}>Switch workspace</Button><Button onClick={appearance}>Appearance</Button></div>
   </>)
-  const help = () => showDialog('Help and feedback', <HelpNotes demo={mode === 'showcase'} scope={workspace + ' / ' + environment}
-    showSettings={() => go({ section: 'settings' })} />)
+  const help = () => openHelp({ general: true })
   const endSession = () => {
     if (mode === 'operator') {
       closeDialog()
@@ -233,6 +351,7 @@ export function ProductShell(props: ShellProps) {
         <Icon name="investigate" size={17} />Incident demonstration
       </a>}
       <Button icon="user" onClick={account}>Account</Button>
+      <Button icon="help" onClick={() => openHelp()}>Help &amp; Resources</Button>
     </div>)
   }
 
@@ -293,12 +412,14 @@ export function ProductShell(props: ShellProps) {
             </div> : <p>No new notifications.</p>)
           }} />
           <IconButton icon="assistant" label="Open RUNOPS Assistant" className="topassistant" onClick={() => ask()} />
+          <button type="button" ref={helpButton} className="iconbtn tophelp" title="Help & Resources" aria-keyshortcuts="?"
+            aria-label="Help & Resources" onClick={() => openHelp()}><Icon name="help" size={18} /></button>
           {avatar('mobonly topbar-avatar')}
         </div>
         </>}
       </header>
       <main id="workspace" tabIndex={-1} ref={workspaceElement}>{children}</main>
-      <footer id="foot"><span>RUNOPS <span className="mono">V1.0</span>
+      <footer id="foot"><span>RUNOPS <span className="mono">V1.1</span>
         <span className="foot-tag"> · One workspace. Every agent. Governed operations.</span></span>
         <span>{mode === 'showcase' ? 'Synthetic demonstration data · Offline simulation' : 'Read-only operations'}</span>
       </footer>
@@ -342,43 +463,26 @@ export function ProductShell(props: ShellProps) {
         <div className="chatcontext"><Icon name="layers" size={14} /><span>Context</span><b>{assistantContext.name}</b>
           <span className="mono">{mode === 'showcase' ? 'SIMULATED' : 'OPERATOR'}</span></div>
         {assistant({ context: assistantContext, visible: drawer === 'open', requestedPrompt })}
+        <button type="button" className="chat-help-link" onClick={() => openHelp({ fromAssistant: true })}>
+          <Icon name="help" size={15} />Help &amp; AWS resources<Icon name="chev" size={14} /></button>
       </>}
     </dialog>
-    <button id="resume-chat" type="button" hidden={drawer !== 'minimized'} onClick={() => ask(undefined, true)} aria-label="Resume assistant conversation">
+    <button id="resume-chat" type="button" hidden={drawer !== 'minimized' || helpStatus !== 'closed'} onClick={() => ask(undefined, true)} aria-label="Resume assistant conversation">
       <Icon name="assistant" size={16} /> Resume assistant
+    </button>
+    <HelpDrawer element={helpElement} context={helpContext} selection={helpSelection} select={setHelpSelection} visible={helpStatus === 'open'}
+      close={closeHelp} operational={operationalFromHelp} tour={tour} notify={setToast} extraQualifications={props.qualifications ?? []}
+      walkthrough={() => {
+        const opener = helpOpener.current
+        closeHelp(false, false)
+        showDialog('Demonstration journey', props.demonstrationJourney)
+        dialogOpener.current = opener
+      }} />
+    <button id="resume-help" type="button" hidden={helpStatus !== 'minimized' || drawer === 'open'} onClick={() => openHelp({ resume: true })}>
+      <Icon name="help" size={16} />Resume Help
     </button>
     <div id="toast" className={toast ? 'show' : undefined} role="status" aria-live="polite">{toast}</div>
   </ProductContext.Provider>
-}
-
-function HelpNotes({ demo, scope, showSettings }: { demo: boolean; scope: string; showSettings(): void }) {
-  const key = 'runops.v1.review-notes:' + scope
-  const [notes, setNotes] = useState<string[]>(() => {
-    if (!demo) return []
-    try {
-      const saved: unknown = JSON.parse(localStorage.getItem(key) ?? '[]')
-      if (Array.isArray(saved)) return saved.filter((note): note is string => typeof note === 'string').slice(0, 20)
-    } catch { /* The user can still keep notes during this session. */ }
-    return []
-  })
-  const [draft, setDraft] = useState('')
-  return <div className="stack">
-    <p>Use the activity bar or mobile navigation to change workspaces. Press Ctrl/⌘ K for search and Escape to close a dialog.</p>
-    {demo && <><div className="actions"><Button icon="play" onClick={showSettings}>Open demonstration journey</Button></div>
-      <form className="stack" onSubmit={event => {
-        event.preventDefault()
-        if (!draft.trim()) return
-        const next = [...notes, draft.trim()].slice(-20)
-        setNotes(next)
-        setDraft('')
-        try { localStorage.setItem(key, JSON.stringify(next)) } catch { /* Session-only notes. */ }
-      }}><label htmlFor="review-note">Local review note</label><textarea id="review-note" rows={3} maxLength={1200} required
-        placeholder="Add a local review note…" value={draft} onChange={event => setDraft(event.currentTarget.value)} />
-        <Button type="submit">Save local review note</Button>
-      </form>
-      {!!notes.length && <ul className="plainlist">{notes.map((note, index) => <li key={index}>{note}</li>)}</ul>}
-    </>}
-  </div>
 }
 
 function SearchResults({ search, go }: { search: ShellProps['search']; go: (location: ProductLocation) => void }) {

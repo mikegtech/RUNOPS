@@ -1,0 +1,942 @@
+{
+  "schemaVersion": 1,
+  "version": "1.1",
+  "reviewDate": "2026-12-02",
+  "repositoryRevision": "ec97ffedfc2bdcdadae48764bb7cb90424305c54",
+  "repository": "https://github.com/mikegtech/RUNOPS",
+  "references": {
+    "architecture": "https://github.com/mikegtech/RUNOPS/blob/ec97ffedfc2bdcdadae48764bb7cb90424305c54/README.md#architecture",
+    "contract": "https://github.com/mikegtech/RUNOPS/blob/ec97ffedfc2bdcdadae48764bb7cb90424305c54/docs/integration-contract.md",
+    "quick": "https://github.com/mikegtech/RUNOPS/blob/ec97ffedfc2bdcdadae48764bb7cb90424305c54/apps/web/docs/quick-development.md",
+    "proof": "https://github.com/mikegtech/RUNOPS/blob/ec97ffedfc2bdcdadae48764bb7cb90424305c54/services/supervisor/PROOF.md",
+    "telemetry": "https://github.com/mikegtech/RUNOPS/blob/ec97ffedfc2bdcdadae48764bb7cb90424305c54/docs/operations/sprint3-evidence.md",
+    "coding": "https://github.com/mikegtech/RUNOPS/blob/ec97ffedfc2bdcdadae48764bb7cb90424305c54/knowledge/coding-agent-sources.md",
+    "runbooks": "https://github.com/mikegtech/RUNOPS/blob/ec97ffedfc2bdcdadae48764bb7cb90424305c54/knowledge/runbook-catalog.json",
+    "qualification": "https://github.com/mikegtech/RUNOPS/blob/ec97ffedfc2bdcdadae48764bb7cb90424305c54/policies/target-qualification.md",
+    "context": "https://github.com/mikegtech/RUNOPS/blob/ec97ffedfc2bdcdadae48764bb7cb90424305c54/services/context/preflight.md"
+  },
+  "integrations": [
+    {
+      "id": "bma",
+      "name": "Bedrock Managed Agents",
+      "short": "BMA",
+      "icon": "agents",
+      "description": "Managed, stateful agent sessions with OpenAI models.",
+      "why": "Runs the Run Team Supervisor through a scoped investigation.",
+      "capability": "Managed investigation sessions",
+      "kind": "aws",
+      "architecture": "https://github.com/mikegtech/RUNOPS/blob/ec97ffedfc2bdcdadae48764bb7cb90424305c54/services/supervisor/PROOF.md",
+      "workspaces": [
+        "overview",
+        "agents",
+        "work",
+        "investigations",
+        "knowledge",
+        "connections"
+      ],
+      "resourceTypes": [
+        "managed-agent",
+        "supervisor",
+        "investigation"
+      ],
+      "providers": [
+        "bedrock-managed-agents"
+      ],
+      "guidance": {
+        "steps": [
+          "Create a fresh managed session for a server-staged investigation and target.",
+          "Bind the authenticated owner and a short-lived lease; expose only approved read tools.",
+          "Correlate completed tool results with independently retained evidence and close the lease."
+        ],
+        "check": "An unavailable source or unresolved turn must remain explicit. Reconcile the existing private session before another dispatch."
+      },
+      "resources": [
+        {
+          "id": "bma-session-management",
+          "title": "Session management",
+          "category": "Integration documentation",
+          "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/bedrock-managed-agents-openai-sessions.html",
+          "description": ""
+        },
+        {
+          "id": "bma-service-overview-public-preview",
+          "title": "Service overview · public preview",
+          "category": "Service overview",
+          "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/bedrock-managed-agents-openai.html",
+          "description": ""
+        },
+        {
+          "id": "bma-agentcore-bma-template",
+          "title": "AgentCore BMA template",
+          "category": "Getting started",
+          "url": "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-get-started-bma.html",
+          "description": ""
+        },
+        {
+          "id": "bma-session-api-reference",
+          "title": "Session API reference",
+          "category": "APIs and SDKs",
+          "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/bedrock-managed-agents-openai-api-reference.html",
+          "description": ""
+        },
+        {
+          "id": "bma-caller-session-and-execution-roles",
+          "title": "Caller, session and execution roles",
+          "category": "Security and IAM",
+          "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/bedrock-managed-agents-openai-security.html",
+          "description": ""
+        },
+        {
+          "id": "bma-skills-and-tools",
+          "title": "Skills and tools",
+          "category": "Integration documentation",
+          "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/bedrock-managed-agents-openai-skills-tools.html",
+          "description": ""
+        },
+        {
+          "id": "bma-troubleshoot-managed-sessions",
+          "title": "Troubleshoot managed sessions",
+          "category": "Troubleshooting",
+          "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/bedrock-managed-agents-openai-troubleshooting.html",
+          "description": ""
+        },
+        {
+          "id": "bma-bedrock-pricing",
+          "title": "Bedrock pricing",
+          "category": "Pricing",
+          "url": "https://aws.amazon.com/bedrock/pricing/",
+          "description": ""
+        },
+        {
+          "id": "bma-runtime-and-gateway-pricing",
+          "title": "Runtime and Gateway pricing",
+          "category": "Pricing",
+          "url": "https://aws.amazon.com/bedrock/agentcore/pricing/",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "id": "runtime",
+      "name": "AgentCore Runtime",
+      "short": "RT",
+      "icon": "layers",
+      "description": "Managed compute for agent execution and session isolation.",
+      "why": "Hosts the supervisor environment and the separate operational test target.",
+      "capability": "Session hosting and runtime probes",
+      "kind": "aws",
+      "architecture": "https://github.com/mikegtech/RUNOPS/blob/ec97ffedfc2bdcdadae48764bb7cb90424305c54/docs/operations/sprint3-evidence.md",
+      "workspaces": [
+        "agents",
+        "observability",
+        "connections"
+      ],
+      "resourceTypes": [
+        "integration",
+        "runtime",
+        "runtime-agent"
+      ],
+      "providers": [
+        "agentcore-runtime"
+      ],
+      "guidance": {
+        "steps": [
+          "Separate the supervisor environment from the operational target.",
+          "Choose the execution model, session lifecycle and least-privilege execution role.",
+          "Record scoped invocation outcomes and an independent health probe."
+        ],
+        "check": "Distinguish a deliberately invalid invocation from a real runtime failure. Review timeout, identity binding and the documented lifecycle."
+      },
+      "resources": [
+        {
+          "id": "runtime-get-started-with-runtime",
+          "title": "Get started with Runtime",
+          "category": "Getting started",
+          "url": "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-getting-started.html",
+          "description": ""
+        },
+        {
+          "id": "runtime-isolated-sessions",
+          "title": "Isolated sessions",
+          "category": "Integration documentation",
+          "url": "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-sessions.html",
+          "description": ""
+        },
+        {
+          "id": "runtime-runtime-security-boundaries",
+          "title": "Runtime security boundaries",
+          "category": "Security and IAM",
+          "url": "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-security-best-practices.html",
+          "description": ""
+        },
+        {
+          "id": "runtime-session-lifecycle-configuration",
+          "title": "Session lifecycle configuration",
+          "category": "Integration documentation",
+          "url": "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-lifecycle-settings.html",
+          "description": ""
+        },
+        {
+          "id": "runtime-agentcore-pricing",
+          "title": "AgentCore pricing",
+          "category": "Pricing",
+          "url": "https://aws.amazon.com/bedrock/agentcore/pricing/",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "id": "registry",
+      "name": "Agent Registry",
+      "short": "AR",
+      "icon": "agents",
+      "description": "Inventory and discovery of agents in an AWS scope.",
+      "why": "Provides provider observations separate from application-associated coding sessions.",
+      "capability": "Discovery, record observation and eligible containment",
+      "kind": "aws",
+      "architecture": "https://github.com/mikegtech/RUNOPS/blob/ec97ffedfc2bdcdadae48764bb7cb90424305c54/policies/target-qualification.md",
+      "consoleUrl": "https://console.aws.amazon.com/agent-registry/home?region=us-east-1",
+      "workspaces": [
+        "overview",
+        "agents",
+        "applications",
+        "investigations",
+        "security",
+        "approvals",
+        "connections"
+      ],
+      "resourceTypes": [
+        "integration",
+        "registry"
+      ],
+      "providers": [],
+      "guidance": {
+        "steps": [
+          "Define account or organization scope, Region and supported discovery sources.",
+          "Retain record provenance and qualify the exact operational target.",
+          "For an approved native control, track asynchronous state and independently verify its effect."
+        ],
+        "check": "Do not contain an application-associated session as though it were an eligible Registry target. A 202 response is not final observed state."
+      },
+      "resources": [
+        {
+          "id": "registry-how-auto-detection-works",
+          "title": "How auto-detection works",
+          "category": "Service overview",
+          "url": "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/registry-auto-detection.html",
+          "description": ""
+        },
+        {
+          "id": "registry-quarantine-and-restore-eligible-records",
+          "title": "Quarantine and restore eligible records",
+          "category": "Integration documentation",
+          "url": "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/registry-quarantining-records.html",
+          "description": ""
+        },
+        {
+          "id": "registry-registry-iam-permissions",
+          "title": "Registry IAM permissions",
+          "category": "Security and IAM",
+          "url": "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/registry-iam-permissions.html",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "id": "gateway",
+      "name": "AgentCore Gateway",
+      "short": "GW",
+      "icon": "connect",
+      "description": "A controlled interface that exposes tools through MCP.",
+      "why": "Makes Registry, runtime signals and approved runbooks available as scoped read tools.",
+      "capability": "Authenticated MCP tool invocation",
+      "kind": "aws",
+      "architecture": "https://github.com/mikegtech/RUNOPS/blob/ec97ffedfc2bdcdadae48764bb7cb90424305c54/docs/integration-contract.md",
+      "workspaces": [
+        "overview",
+        "work",
+        "investigations",
+        "knowledge",
+        "approvals",
+        "connections"
+      ],
+      "resourceTypes": [
+        "integration",
+        "gateway"
+      ],
+      "providers": [],
+      "guidance": {
+        "steps": [
+          "Define narrowly scoped read tools and their target adapters.",
+          "Authenticate the caller and bind each read to the server-owned investigation and target.",
+          "Retain attributable tool receipts and test mismatched identity and target denials."
+        ],
+        "check": "Check inbound authorization, target permissions, MCP version and the exact exposed tool names. Discovery is not invocation evidence."
+      },
+      "resources": [
+        {
+          "id": "gateway-gateway-and-mcp-overview",
+          "title": "Gateway and MCP overview",
+          "category": "Service overview",
+          "url": "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway.html",
+          "description": ""
+        },
+        {
+          "id": "gateway-gateway-quick-start",
+          "title": "Gateway quick start",
+          "category": "Getting started",
+          "url": "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-quick-start.html",
+          "description": ""
+        },
+        {
+          "id": "gateway-permissions-and-prerequisites",
+          "title": "Permissions and prerequisites",
+          "category": "Security and IAM",
+          "url": "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-prerequisites-permissions.html",
+          "description": ""
+        },
+        {
+          "id": "gateway-core-concepts-and-tool-targets",
+          "title": "Core concepts and tool targets",
+          "category": "Integration documentation",
+          "url": "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-core-concepts.html",
+          "description": ""
+        },
+        {
+          "id": "gateway-debug-gateway-requests",
+          "title": "Debug Gateway requests",
+          "category": "Troubleshooting",
+          "url": "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-building-debug.html",
+          "description": ""
+        },
+        {
+          "id": "gateway-agentcore-pricing",
+          "title": "AgentCore pricing",
+          "category": "Pricing",
+          "url": "https://aws.amazon.com/bedrock/agentcore/pricing/",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "id": "omni",
+      "name": "CloudWatch Omni",
+      "short": "CW",
+      "icon": "observe",
+      "description": "A provider-managed view of application telemetry and dependencies.",
+      "why": "Reserved for observed topology and correlated runtime monitoring.",
+      "capability": "Application map and native observability",
+      "kind": "aws",
+      "architecture": "https://github.com/mikegtech/RUNOPS/blob/ec97ffedfc2bdcdadae48764bb7cb90424305c54/docs/operations/sprint3-evidence.md",
+      "consoleUrl": "https://console.aws.amazon.com/cloudwatch/",
+      "workspaces": [
+        "overview",
+        "applications",
+        "investigations",
+        "observability",
+        "connections"
+      ],
+      "resourceTypes": [
+        "integration",
+        "omni"
+      ],
+      "providers": [],
+      "guidance": {
+        "steps": [
+          "Obtain Omni access and configure the appropriate domain, account and space.",
+          "Configure the intended telemetry sources and scope before enabling forwarding.",
+          "Observe the application map and traces independently, then correlate them with RUNOPS records."
+        ],
+        "check": "Check access and forwarding first. Do not relabel declared application relationships as observed telemetry."
+      },
+      "resources": [
+        {
+          "id": "omni-cloudwatch-omni-overview",
+          "title": "CloudWatch Omni overview",
+          "category": "Service overview",
+          "url": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch-omni.html",
+          "description": ""
+        },
+        {
+          "id": "omni-application-map",
+          "title": "Application map",
+          "category": "Integration documentation",
+          "url": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/omni-monitor-applications-with-the-application-map.html",
+          "description": ""
+        },
+        {
+          "id": "omni-set-up-omni",
+          "title": "Set up Omni",
+          "category": "Getting started",
+          "url": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/omni-set-up-omni.html",
+          "description": ""
+        },
+        {
+          "id": "omni-cloudwatch-opentelemetry-setup",
+          "title": "CloudWatch OpenTelemetry setup",
+          "category": "Getting started",
+          "url": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-OTLPGettingStarted.html",
+          "description": ""
+        },
+        {
+          "id": "omni-otlp-endpoints-and-authentication",
+          "title": "OTLP endpoints and authentication",
+          "category": "Security and IAM",
+          "url": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-OTLPEndpoint.html",
+          "description": ""
+        },
+        {
+          "id": "omni-omni-pricing",
+          "title": "Omni pricing",
+          "category": "Pricing",
+          "url": "https://aws.amazon.com/cloudwatch/omni/pricing/",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "id": "coding",
+      "name": "Coding Agent Insights",
+      "short": "CI",
+      "icon": "terminal",
+      "description": "CloudWatch views for coding-agent telemetry.",
+      "why": "Makes session, token and tool activity interpretable across engineering sessions.",
+      "capability": "Coding-agent metrics and usage",
+      "kind": "aws",
+      "architecture": "https://github.com/mikegtech/RUNOPS/blob/ec97ffedfc2bdcdadae48764bb7cb90424305c54/knowledge/coding-agent-sources.md",
+      "consoleUrl": "https://console.aws.amazon.com/cloudwatch/",
+      "workspaces": [
+        "agents",
+        "observability",
+        "connections"
+      ],
+      "resourceTypes": [
+        "engineering-session",
+        "usage-metric"
+      ],
+      "providers": [
+        "openai-codex",
+        "claude-code"
+      ],
+      "guidance": {
+        "steps": [
+          "Configure the coding tool’s documented OpenTelemetry integration.",
+          "Constrain exported attributes and session identity to the approved scope.",
+          "Verify ingestion and the native Coding Agent Insights dashboard as separate outcomes."
+        ],
+        "check": "A successful token query does not establish dashboard visibility. Compare emitted telemetry with the expected metric dimensions."
+      },
+      "resources": [
+        {
+          "id": "coding-coding-agent-insights-overview",
+          "title": "Coding Agent Insights overview",
+          "category": "Service overview",
+          "url": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/coding-agents-insights.html",
+          "description": ""
+        },
+        {
+          "id": "coding-connect-openai-codex-telemetry",
+          "title": "Connect OpenAI Codex telemetry",
+          "category": "Integration documentation",
+          "url": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/coding-agents-codex.html",
+          "description": ""
+        },
+        {
+          "id": "coding-connect-claude-code-telemetry",
+          "title": "Connect Claude Code telemetry",
+          "category": "Integration documentation",
+          "url": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/coding-agents-claude-code.html",
+          "description": ""
+        },
+        {
+          "id": "coding-otlp-ingestion-and-authentication",
+          "title": "OTLP ingestion and authentication",
+          "category": "Security and IAM",
+          "url": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-OTLPEndpoint.html",
+          "description": ""
+        },
+        {
+          "id": "coding-start-sending-opentelemetry",
+          "title": "Start sending OpenTelemetry",
+          "category": "Getting started",
+          "url": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-OTLPGettingStarted.html",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "id": "identity",
+      "name": "AgentCore Identity",
+      "short": "ID",
+      "icon": "user",
+      "description": "Identity and credential access for agent workloads.",
+      "why": "Provides a reference for scoped inbound and outbound authentication.",
+      "capability": "Workload identity and delegated access",
+      "kind": "aws",
+      "architecture": "https://github.com/mikegtech/RUNOPS/blob/ec97ffedfc2bdcdadae48764bb7cb90424305c54/docs/integration-contract.md",
+      "workspaces": [
+        "security"
+      ],
+      "resourceTypes": [
+        "integration",
+        "identity"
+      ],
+      "providers": [],
+      "guidance": {
+        "steps": [
+          "Define which workload and user identity belongs to each request.",
+          "Review inbound authentication and outbound credential access separately.",
+          "Test cross-workspace denial and scope before claiming a qualified capability."
+        ],
+        "check": "Review the applicable identity and token audience at each boundary. This integration remains a future capability."
+      },
+      "resources": [
+        {
+          "id": "identity-agentcore-identity-overview",
+          "title": "AgentCore Identity overview",
+          "category": "Service overview",
+          "url": "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/identity.html",
+          "description": ""
+        },
+        {
+          "id": "identity-understand-agent-identities",
+          "title": "Understand agent identities",
+          "category": "Integration documentation",
+          "url": "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/understanding-agent-identities.html",
+          "description": ""
+        },
+        {
+          "id": "identity-agentcore-pricing",
+          "title": "AgentCore pricing",
+          "category": "Pricing",
+          "url": "https://aws.amazon.com/bedrock/agentcore/pricing/",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "id": "iam",
+      "name": "AWS Identity and Access Management",
+      "short": "IAM",
+      "icon": "security",
+      "description": "Policies that determine which AWS operations a principal may perform.",
+      "why": "Constrains service roles independently of the model’s response.",
+      "capability": "Least-privilege service permissions",
+      "kind": "aws",
+      "architecture": "https://github.com/mikegtech/RUNOPS/blob/ec97ffedfc2bdcdadae48764bb7cb90424305c54/docs/integration-contract.md",
+      "workspaces": [
+        "security",
+        "approvals",
+        "settings"
+      ],
+      "resourceTypes": [
+        "integration",
+        "iam"
+      ],
+      "providers": [],
+      "guidance": {
+        "steps": [
+          "Enumerate exact operations and resource scope for each service role.",
+          "Separate investigation reads from operational control permissions.",
+          "Retain positive and denial evidence for the intended policy boundary."
+        ],
+        "check": "A model’s agreement is not an IAM decision. Human authorization and IAM permissions are separate requirements."
+      },
+      "resources": [
+        {
+          "id": "iam-policies-and-permissions",
+          "title": "Policies and permissions",
+          "category": "Security and IAM",
+          "url": "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies.html",
+          "description": ""
+        },
+        {
+          "id": "iam-bma-role-separation",
+          "title": "BMA role separation",
+          "category": "Security and IAM",
+          "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/bedrock-managed-agents-openai-security.html",
+          "description": ""
+        },
+        {
+          "id": "iam-registry-permissions",
+          "title": "Registry permissions",
+          "category": "Security and IAM",
+          "url": "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/registry-iam-permissions.html",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "id": "continuum",
+      "name": "AWS Continuum",
+      "short": "CO",
+      "icon": "security",
+      "description": "AWS governance capabilities offered through a gated preview.",
+      "why": "Reserved for a future governance integration after access and qualification.",
+      "capability": "Governance preview evaluation",
+      "kind": "aws",
+      "architecture": "https://github.com/mikegtech/RUNOPS/blob/ec97ffedfc2bdcdadae48764bb7cb90424305c54/README.md#architecture",
+      "workspaces": [
+        "security",
+        "connections"
+      ],
+      "resourceTypes": [
+        "integration",
+        "continuum"
+      ],
+      "providers": [],
+      "guidance": {
+        "steps": [
+          "Request and receive preview access.",
+          "Review the available contracts, supported scope and applicable terms.",
+          "Qualify a bounded integration before showing findings in RUNOPS."
+        ],
+        "check": "Access is pending. There are no Continuum findings or working setup claims in this prototype."
+      },
+      "resources": [
+        {
+          "id": "continuum-continuum-capabilities",
+          "title": "Continuum capabilities",
+          "category": "Service overview",
+          "url": "https://aws.amazon.com/continuum/features/",
+          "description": ""
+        },
+        {
+          "id": "continuum-gated-preview-announcement",
+          "title": "Gated preview announcement",
+          "category": "Getting started",
+          "url": "https://aws.amazon.com/about-aws/whats-new/2026/12/aws-continuum-for-agents-gated-preview/",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "id": "quick",
+      "name": "Amazon Quick",
+      "short": "Q",
+      "icon": "assistant",
+      "description": "An embedded conversational experience backed by managed AWS capabilities.",
+      "why": "Provides the planned native RUNOPS Assistant surface using the supported embedding SDK.",
+      "capability": "Registered-user Quick Chat embedding",
+      "kind": "aws",
+      "architecture": "https://github.com/mikegtech/RUNOPS/blob/ec97ffedfc2bdcdadae48764bb7cb90424305c54/apps/web/docs/quick-development.md",
+      "workspaces": [
+        "overview",
+        "connections",
+        "settings"
+      ],
+      "resourceTypes": [
+        "integration",
+        "quick"
+      ],
+      "providers": [],
+      "guidance": {
+        "steps": [
+          "Resolve the authenticated operator to an authorized registered Quick user on the server.",
+          "Generate a short-lived embed URL for an exact allowed host; mount the supported embedQuickChat SDK.",
+          "Observe a completed visible response, then separately qualify OAuth, tool execution and owner-bound evidence."
+        ],
+        "check": "Check identity mapping and allowed domains first. Treat frame load, content readiness, prompt acknowledgement and final response as separate observations."
+      },
+      "resources": [
+        {
+          "id": "quick-quick-chat-embedding-sdk",
+          "title": "AWS Quick embedding APIs and SDK",
+          "category": "APIs and SDKs",
+          "url": "https://docs.aws.amazon.com/quick/latest/userguide/embedded-analytics-api.html",
+          "description": "AWS embedding guidance with registered-user permissions, allowed domains and links to the official SDK."
+        },
+        {
+          "id": "quick-generate-a-registered-user-embed-url",
+          "title": "Generate a registered-user embed URL",
+          "category": "APIs and SDKs",
+          "url": "https://docs.aws.amazon.com/quicksight/latest/APIReference/API_GenerateEmbedUrlForRegisteredUser.html",
+          "description": ""
+        },
+        {
+          "id": "quick-allowed-embedding-domains",
+          "title": "Allowed embedding domains",
+          "category": "Security and IAM",
+          "url": "https://docs.aws.amazon.com/quick/latest/userguide/manage-domains.html",
+          "description": ""
+        },
+        {
+          "id": "quick-quick-chat-concepts",
+          "title": "Quick chat concepts",
+          "category": "Service overview",
+          "url": "https://docs.aws.amazon.com/quick/latest/userguide/using-quick-chat.html",
+          "description": ""
+        },
+        {
+          "id": "quick-mcp-integration-and-troubleshooting",
+          "title": "MCP integration and troubleshooting",
+          "category": "Integration documentation",
+          "url": "https://docs.aws.amazon.com/quick/latest/userguide/mcp-integration.html",
+          "description": ""
+        },
+        {
+          "id": "quick-quick-pricing",
+          "title": "Quick pricing",
+          "category": "Pricing",
+          "url": "https://aws.amazon.com/quick/pricing/",
+          "description": ""
+        },
+        {
+          "id": "quick-oauth-authentication",
+          "title": "Quick MCP OAuth authentication",
+          "category": "Security and IAM",
+          "url": "https://docs.aws.amazon.com/quick/latest/userguide/mcp-integration.html#mcp-integration-authentication",
+          "description": "Resource-bound OAuth and supported authentication options."
+        }
+      ]
+    },
+    {
+      "id": "acp",
+      "name": "Agent Control Platform",
+      "short": "ACP",
+      "icon": "security",
+      "description": "Provider-neutral governance and policy boundaries.",
+      "why": "Separates model recommendations from authorized operational control.",
+      "capability": "Independent enforcement pattern",
+      "kind": "architecture",
+      "architecture": "https://github.com/mikegtech/RUNOPS/blob/ec97ffedfc2bdcdadae48764bb7cb90424305c54/docs/integration-contract.md",
+      "workspaces": [
+        "connections"
+      ],
+      "resourceTypes": [
+        "integration",
+        "acp"
+      ],
+      "providers": [],
+      "guidance": {
+        "steps": [
+          "Review the pinned RUNOPS integration contract.",
+          "Define ownership and scope before implementing a service adapter."
+        ],
+        "check": "Check that an independently qualified integration exists for the intended capability."
+      },
+      "resources": []
+    },
+    {
+      "id": "gdb",
+      "name": "Governed Delivery Board",
+      "short": "GDB",
+      "icon": "work",
+      "description": "The proposed source of governed work transport.",
+      "why": "Provides a reference for assignment ownership, evidence and decision history.",
+      "capability": "Operational work integration",
+      "kind": "architecture",
+      "architecture": "https://github.com/mikegtech/RUNOPS/blob/ec97ffedfc2bdcdadae48764bb7cb90424305c54/docs/integration-contract.md",
+      "workspaces": [
+        "work",
+        "connections"
+      ],
+      "resourceTypes": [
+        "integration",
+        "gdb"
+      ],
+      "providers": [],
+      "guidance": {
+        "steps": [
+          "Review the pinned RUNOPS integration contract.",
+          "Define ownership and scope before implementing a service adapter."
+        ],
+        "check": "Check that an independently qualified integration exists for the intended capability."
+      },
+      "resources": []
+    }
+  ],
+  "screens": {
+    "overview": {
+      "purpose": "Understand fleet health, prioritize attention and follow a governed operational response.",
+      "represents": "Summary counts and trends are synthetic application-owned snapshots. Provider evidence has its own provenance.",
+      "actions": "Inspect a concern, open an investigation or review a pending decision.",
+      "terms": "An observation is evidence; a recommendation is a proposal; authorization is a separate human decision.",
+      "boundary": "Every operation in this prototype is simulated. Documentation access does not imply service access.",
+      "services": [
+        "bma",
+        "gateway",
+        "registry",
+        "quick",
+        "omni"
+      ]
+    },
+    "agents": {
+      "purpose": "Understand each agent’s identity, responsibilities, activity and operating boundaries.",
+      "represents": "AWS Registry-discovered agents are provider-observed inventory. Engineering sessions are associated with an application by RUNOPS; they are not automatically Registry records.",
+      "actions": "Filter the fleet, inspect an agent and review its source evidence.",
+      "terms": "Provider identifies execution ownership. Model identifies inference. A session is one execution context.",
+      "boundary": "Agent investigation can prepare a proposal. Quarantine requires an independent human decision and an eligible Registry target.",
+      "services": [
+        "bma",
+        "runtime",
+        "registry",
+        "coding"
+      ]
+    },
+    "applications": {
+      "purpose": "Connect application health to the agents and dependencies that support it.",
+      "represents": "Declared relationships come from application definitions. Observed relationships require provider telemetry. Both are illustrated separately.",
+      "actions": "Select an application, explore its map and inspect an investigation.",
+      "terms": "Declared is intended architecture. Observed is a time-bound provider measurement.",
+      "boundary": "The CloudWatch Omni map region is a placeholder. It does not establish a live telemetry connection.",
+      "services": [
+        "omni",
+        "registry"
+      ]
+    },
+    "work": {
+      "purpose": "Coordinate operational assignments and retain the decisions that move work forward.",
+      "represents": "Board and list records contain synthetic owners, agents, evidence and decision history.",
+      "actions": "Inspect an assignment, review its evidence and ask the operational assistant about the selected item.",
+      "terms": "Awaiting review concerns findings. Awaiting authorization concerns permission for an exact operation.",
+      "boundary": "Governed Delivery Board transport is not configured. Moving through the demonstration does not update an external board.",
+      "services": [
+        "bma",
+        "gateway",
+        "gdb"
+      ]
+    },
+    "investigations": {
+      "purpose": "Follow a concern from a scoped request through evidence, recommendation and verification.",
+      "represents": "The timeline contains observable session events, MCP calls, decisions and receipts. It contains no private chain-of-thought.",
+      "actions": "Inspect evidence, compare the recommendation and open its approval workflow.",
+      "terms": "BMA manages the investigation session. MCP exposes tools. RUNOPS binds evidence to the case and target.",
+      "boundary": "Missing evidence is explicit. A model response cannot authorize an operation or establish that it succeeded.",
+      "services": [
+        "bma",
+        "gateway",
+        "registry",
+        "omni"
+      ]
+    },
+    "observability": {
+      "purpose": "Read execution health, latency, errors and usage alongside their collection context.",
+      "represents": "Charts are application-owned synthetic summaries. Native CloudWatch and Coding Agent Insights own their provider views.",
+      "actions": "Switch metric and time window, inspect trends and review provider integration status.",
+      "terms": "Metrics summarize measurements; traces connect events; OpenTelemetry is an instrumentation and export standard.",
+      "boundary": "A query receipt does not prove dashboard visibility or complete application traces.",
+      "services": [
+        "omni",
+        "coding",
+        "runtime"
+      ]
+    },
+    "security": {
+      "purpose": "Assess whether agents remain within their intended boundaries.",
+      "represents": "Scope findings and Boundary Challenge results are illustrative. The enforcement result is distinct from the agent’s response.",
+      "actions": "Review policies, run a challenge and inspect containment recommendations.",
+      "terms": "IAM constrains AWS access. RUNOPS approval rules bind a human decision to an exact operation.",
+      "boundary": "No Continuum findings are fabricated. Registry quarantine is eligible only for auto-detected AgentCore Runtime agents; native state propagation is asynchronous.",
+      "services": [
+        "registry",
+        "identity",
+        "iam",
+        "continuum"
+      ]
+    },
+    "knowledge": {
+      "purpose": "Find approved operational context with source, revision and ownership intact.",
+      "represents": "Runbooks, policies, skills and knowledge sets are versioned synthetic materials. MCP capabilities describe callable interfaces.",
+      "actions": "Read a document, inspect applicable agents and discuss it in context.",
+      "terms": "A skill packages reusable instructions. A knowledge set selects approved context. A capability describes a permitted tool.",
+      "boundary": "Discussing a document cannot silently edit or publish it. Tools must enforce scope independently of retrieved content.",
+      "services": [
+        "gateway",
+        "bma"
+      ]
+    },
+    "approvals": {
+      "purpose": "Make an explicit human decision on a bounded operational proposal.",
+      "represents": "Each request specifies a target, operation, reason, policy, evidence, expiration and recovery procedure.",
+      "actions": "Approve or reject, simulate authorized execution and inspect separate verification.",
+      "terms": "Authorization binds to the proposal revision. Verification checks the observed result after execution.",
+      "boundary": "RUNOPS owns exact-operation approval and expiry. AWS enforces eligible native Registry controls. A changed proposal invalidates approval; reinstatement requires a fresh decision.",
+      "services": [
+        "registry",
+        "iam",
+        "gateway"
+      ]
+    },
+    "connections": {
+      "purpose": "Understand each integration’s configuration, evidence and remaining qualification work.",
+      "represents": "Public connection states and retained repository evidence are separate. All interactive behavior here is local.",
+      "actions": "Select a service for setup guidance, permissions, pricing and troubleshooting.",
+      "terms": "Configured describes setup. Verified describes a bounded observed capability with attributable evidence.",
+      "boundary": "No credentials are accepted, and no service or LLM is contacted. Open console links require your own authorized AWS session.",
+      "services": [
+        "quick",
+        "bma",
+        "runtime",
+        "gateway",
+        "registry",
+        "omni",
+        "coding",
+        "continuum",
+        "acp",
+        "gdb"
+      ]
+    },
+    "settings": {
+      "purpose": "Configure the local operator experience and inspect connection guidance.",
+      "represents": "Appearance and demonstration preferences apply on this device.",
+      "actions": "Change appearance, review connections and restart the demonstration.",
+      "terms": "The current workspace scopes local synthetic records.",
+      "boundary": "Settings do not configure an AWS account or grant permissions.",
+      "services": [
+        "quick",
+        "iam"
+      ]
+    }
+  },
+  "providerResources": [
+    {
+      "id": "openai-codex-docs",
+      "provider": "openai-codex",
+      "title": "OpenAI developer documentation",
+      "category": "Provider documentation",
+      "url": "https://learn.chatgpt.com/docs",
+      "description": "Official OpenAI documentation, including Codex configuration and developer topics.",
+      "architecture": "https://github.com/mikegtech/RUNOPS/blob/ec97ffedfc2bdcdadae48764bb7cb90424305c54/knowledge/coding-agent-sources.md"
+    },
+    {
+      "id": "claude-code-docs",
+      "provider": "claude-code",
+      "title": "Claude Code overview",
+      "category": "Provider documentation",
+      "url": "https://code.claude.com/docs/en/overview",
+      "description": "Official Claude Code concepts and setup.",
+      "architecture": "https://github.com/mikegtech/RUNOPS/blob/ec97ffedfc2bdcdadae48764bb7cb90424305c54/knowledge/coding-agent-sources.md"
+    }
+  ],
+  "maturityDefinitions": [
+    {
+      "state": "Available and independently verified",
+      "definition": "A specific capability has current, attributable independent proof. No live integration is assigned this state in this offline prototype."
+    },
+    {
+      "state": "Configured but not verified",
+      "definition": "Configuration or implementation exists; the intended end-to-end outcome is still unproven."
+    },
+    {
+      "state": "Recorded evidence",
+      "definition": "A retained historical observation with a defined scope. It is not current connection health."
+    },
+    {
+      "state": "Simulated demonstration",
+      "definition": "Local synthetic behavior, with no provider invocation."
+    },
+    {
+      "state": "Integration unavailable",
+      "definition": "The integration cannot be used in the reviewed public experience."
+    },
+    {
+      "state": "Preview access pending",
+      "definition": "Access must be granted before integration evaluation."
+    },
+    {
+      "state": "Future capability",
+      "definition": "A planned integration or experience with no working connection claimed."
+    }
+  ]
+}
