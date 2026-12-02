@@ -1,12 +1,19 @@
 {
   "name": "@runops/web",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
+  "packageManager": "pnpm@10.17.1",
   "scripts": {
     "dev": "vite --host localhost --strictPort",
     "build": "vite build",
     "check": "tsc --noEmit",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "check:showcase": "tsc --project showcase/tsconfig.json --noEmit",
+    "test:showcase": "vitest run --config showcase/vitest.config.ts",
+    "build:showcase": "vite build --config showcase/vite.config.ts",
+    "test:showcase:browser": "node showcase/browser-acceptance.mjs",
+    "test:operator:browser": "node test/operator-browser.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-quicksight": "3.1183.0",
@@ -22,7 +29,9 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "6.3.1",
+    "playwright": "1.59.0",
     "typescript": "7.0.2",
-    "vite": "8.4.1"
+    "vite": "8.4.1",
+    "vitest": "5.1.2"
   }
 }

@@ -1,0 +1,163 @@
+import type { QuickChatExperience } from 'amazon-quicksight-embedding-sdk'
+import { useLayoutEffect, useRef, useState, type FormEvent } from 'react'
+import type { QuickEmbed } from '../experience'
+import { Button } from '../product/components'
+import { Icon } from '../product/icons'
+import type { AssistantContentProps } from '../product/shell'
+import type { WorkspaceView } from '../workspace'
+import { experienceRequest } from './session'
+
+type ChatStatus = 'idle' | 'loading' | 'unconfirmed' | 'rendered' | 'error'
+type StagedPrompt = NonNullable<WorkspaceView['stagedPrompt']>
+
+export function QuickAssistant({ context, visible, workspace, available, busy, onReady }: AssistantContentProps & {
+  workspace?: WorkspaceView; available: boolean; busy: boolean; onReady(ready: boolean): void
+}) {
+  const container = useRef<HTMLDivElement>(null)
+  const chat = useRef<QuickChatExperience | null>(null)
+  const promptBinding = useRef<{ staged: StagedPrompt; controller: AbortController } | null>(null)
+  const deadlineRef = useRef<number>(0)
+  const [status, setStatus] = useState<ChatStatus>('idle')
+  const [message, setMessage] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState('')
+  const investigationId = workspace?.stagedPrompt?.investigationId
+  const question = workspace?.stagedPrompt?.question
+
+  useLayoutEffect(() => () => {
+    chat.current = null
+    window.clearTimeout(deadlineRef.current)
+    onReady(false)
+  }, [onReady])
+  useLayoutEffect(() => {
+    if (!available || !visible || busy || !investigationId || !question) return
+    const controller = new AbortController()
+    promptBinding.current = { staged: { investigationId, question }, controller }
+    return () => {
+      promptBinding.current = null
+      controller.abort()
+    }
+  }, [available, visible, busy, investigationId, question])
+
+  async function startChat() {
+    const host = container.current
+    if (!available || !visible || !host || status !== 'idle') return
+    setStatus('loading')
+    let loaded = false
+    let frameLoaded = false
+    let finished = false
+    let experience: QuickChatExperience | undefined
+    const currentHost = () => container.current === host && host.isConnected
+    deadlineRef.current = window.setTimeout(() => {
+      if (!currentHost()) return
+      if (frameLoaded) setStatus('unconfirmed')
+      else finish('error')
+    }, 60_000)
+
+    function finish(result: 'rendered' | 'error') {
+      if (finished && result === 'rendered') return
+      finished = true
+      window.clearTimeout(deadlineRef.current)
+      if (!currentHost()) return
+      chat.current = result === 'rendered' ? experience ?? null : null
+      onReady(result === 'rendered' && Boolean(chat.current))
+      setStatus(result)
+    }
+
+    try {
+      const { createEmbeddingContext } = await import('amazon-quicksight-embedding-sdk')
+      if (finished || !currentHost()) return
+      const embed = await experienceRequest<QuickEmbed>({ action: 'embed' })
+      if (finished || !currentHost()) return
+      const sdk = await createEmbeddingContext()
+      if (finished || !currentHost()) return
+      experience = await sdk.embedQuickChat({
+        url: embed.url, container: host, width: '100%', height: '100%',
+        framePermissions: { clipboardRead: false, clipboardWrite: false },
+        onChange(event) {
+          if (event.eventName === 'FRAME_STARTED' || event.eventName === 'FRAME_MOUNTED' || event.eventName === 'FRAME_LOADED') {
+            host.dataset.quickFrameStage = event.eventName
+          }
+          if (event.eventName === 'FRAME_LOADED') frameLoaded = true
+          if ('eventLevel' in event && event.eventLevel === 'ERROR') finish('error')
+        },
+      }, {
+        ...(embed.fixedAgentId && { agentOptions: { fixedAgentId: embed.fixedAgentId } }),
+        promptOptions: { allowFileAttachments: false, showPromptArea: false, showChatHistory: true, showWebSearch: false },
+        onMessage(event) {
+          if (event.eventName === 'CONTENT_LOADED') {
+            host.dataset.quickContentStage = event.eventName
+            loaded = true
+            if (experience) finish('rendered')
+          }
+          if (event.eventName === 'ERROR_OCCURRED') {
+            host.dataset.quickContentStage = event.eventName
+            finish('error')
+          }
+        },
+      })
+      if (loaded) finish('rendered')
+    } catch {
+      finish('error')
+    }
+  }
+
+  async function send(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const host = container.current
+    const quick = chat.current
+    const binding = promptBinding.current
+    if (!visible || !available || busy || submitting || status !== 'rendered' || !host || !quick || !binding) return
+    const mounted = () => container.current === host && host.isConnected
+    const stillBound = () => mounted() && promptBinding.current === binding && chat.current === quick
+    setSubmitting(true)
+    setMessage('')
+    setError('')
+    try {
+      const staged = await experienceRequest<StagedPrompt>({ action: 'prompt' }, binding.controller.signal)
+      if (!stillBound()) return
+      if (staged.investigationId !== binding.staged.investigationId || staged.question !== binding.staged.question) {
+        throw new Error('The approved case changed.')
+      }
+      const prompt = `${staged.question}\nRUNOPS investigation reference: ${staged.investigationId}`
+      const response = await quick.sendPrompt(prompt)
+      if (!stillBound()) return
+      if (!response.success) throw new Error('Quick did not acknowledge submission.')
+      setMessage('Quick Chat acknowledged the prompt.')
+    } catch {
+      if (stillBound()) setError('Quick Chat submission could not be confirmed.')
+    } finally {
+      if (mounted()) setSubmitting(false)
+    }
+  }
+
+  return <>
+    <div className="conversation quick-conversation" aria-label="Amazon Quick Chat">
+      <div className="quick-frame" ref={container} hidden={!available || status === 'idle' || status === 'error'} />
+      <div hidden={status === 'rendered'} className="msg quick-state">
+        <strong className="speaker"><Icon name="assistant" size={16} />Amazon Quick Chat</strong>
+        {!available && <p>Quick Chat is unavailable in this session.</p>}
+        {available && status === 'idle' && <><p>Connect Quick Chat for the current workspace. Quick owns the conversation history.</p>
+          <div className="actions"><Button icon="connect" disabled={busy} onClick={startChat}>Open Quick Chat</Button></div></>}
+        {status === 'loading' && <p role="status">Loading Quick Chat…</p>}
+        {status === 'unconfirmed' && <p role="alert">Quick Chat has not confirmed readiness. Sending remains disabled.</p>}
+        {status === 'error' && <p role="alert">Quick Chat could not render. Reload the workspace to retry.</p>}
+        <a href="https://quicksight.aws.amazon.com/" target="_blank" rel="noopener noreferrer">Open AWS Quick sign-in</a>
+      </div>
+      {status === 'rendered' && <span className="visually-hidden" role="status">Quick Chat rendered</span>}
+    </div>
+    <div className="composer">
+      <form onSubmit={send}>
+        <textarea aria-label="Approved investigation question" rows={2} readOnly value={question ?? ''}
+          placeholder={`No approved investigation is ready for ${context.name}.`} />
+        <Button type="submit" variant="primary" aria-label="Send to Quick Chat"
+          disabled={!available || !visible || busy || submitting || status !== 'rendered' || !workspace?.stagedPrompt}>
+          <Icon name="up" size={18} />
+        </Button>
+      </form>
+      {message && <small role="status" className="meta">{message}</small>}
+      {error && <small role="alert">{error}</small>}
+      <small className="meta">Conversation history stays in Amazon Quick.</small>
+    </div>
+  </>
+}

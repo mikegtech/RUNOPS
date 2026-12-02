@@ -1,0 +1,8 @@
+[
+  { "id": "managed-session", "title": "Simulated managed session receipt", "classification": "simulated", "source": "synthetic" },
+  { "id": "runtime-probe", "title": "Simulated runtime failure sample", "classification": "simulated", "source": "synthetic" },
+  { "id": "scoped-mcp", "title": "Simulated scoped MCP tool receipt", "classification": "simulated", "source": "synthetic" },
+  { "id": "registry-snapshot", "title": "Simulated Registry inventory", "classification": "simulated", "source": "synthetic" },
+  { "id": "runbook", "title": "Simulated pinned containment runbook", "classification": "simulated", "source": "synthetic" },
+  { "id": "enforcement", "title": "Simulated independent authorization and verification", "classification": "simulated", "source": "synthetic" }
+]
