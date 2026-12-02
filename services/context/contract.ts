@@ -52,6 +52,13 @@ export type RuntimeSignalsObservation = {
   invocations: number | null;
   errors: number | null;
   throttles: number | null;
+  recordedProbe?: {
+    kind: 'recorded-probe';
+    outcome: 'healthy' | 'controlled-invalid-operation';
+    httpStatus: 200 | 424;
+    runtimeVersion: string;
+    stopVerified: true;
+  };
 };
 
 export type RunbookObservation = {

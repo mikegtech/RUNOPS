@@ -11,6 +11,20 @@ type PackagedRunbook = {
 };
 type SourceReads = Pick<GatewayDependencies, 'inspectRegistry' | 'readRuntimeSignals'>;
 
+const receiptFields = [
+  'registryRequestId', 'recordRequestId', 'discoveryRequestId', 'requestId',
+  'sourceProbeRequestId', 'sourceProbeStopRequestId', 'sourceCommit', 'sha256',
+] as const;
+
+function privateReceiptFields(receipt: unknown) {
+  if (!receipt || typeof receipt !== 'object') return {};
+  const record = receipt as Record<string, unknown>;
+  return Object.fromEntries(receiptFields.flatMap(field => {
+    const value = record[field];
+    return typeof value === 'string' && /^[A-Za-z0-9_+=-]{1,128}$/.test(value) ? [[field, value]] : [];
+  }));
+}
+
 export function createPrivateTrialHandler(
   binding: Binding | undefined,
   runbooks: Readonly<Partial<Record<RunbookTopic, PackagedRunbook>>>,
@@ -37,7 +51,10 @@ export function createPrivateTrialHandler(
       const runbook = runbooks[topic];
       return readPinnedRunbook(topic, runbook?.approval, runbook?.markdown);
     },
-    appendEvidence: async ({ investigationId, targetRef, evidence, tool }) => {
+    appendEvidence: async ({ investigationId, targetRef, evidence, tool, gatewayRequestId, observation, privateReceipt }) => {
+      const projectedObservation = 'topic' in observation
+        ? { topic: observation.topic }
+        : observation;
       await writeEvidenceLog(JSON.stringify({
         evidenceId: evidence.evidenceId,
         tool,
@@ -45,6 +62,9 @@ export function createPrivateTrialHandler(
         investigationId,
         targetRef,
         sourceRevision: evidence.sourceRevision,
+        gatewayRequestId,
+        observation: projectedObservation,
+        providerReceipt: privateReceiptFields(privateReceipt),
       }));
     },
   });

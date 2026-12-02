@@ -137,10 +137,19 @@ export function createGatewayHandler(dependencies: GatewayDependencies) {
         case contextTools.signals: {
           const read = await dependencies.readRuntimeSignals(scope);
           if (read.status === 'unavailable') return unavailable(read.reason);
-          const { windowStart, windowEnd, invocations, errors, throttles } = read.observation;
+          const { windowStart, windowEnd, invocations, errors, throttles, recordedProbe } = read.observation;
+          const probe = recordedProbe && {
+            kind: recordedProbe.kind, outcome: recordedProbe.outcome, httpStatus: recordedProbe.httpStatus,
+            runtimeVersion: recordedProbe.runtimeVersion, stopVerified: recordedProbe.stopVerified,
+          };
           return await persist(
-            { windowStart, windowEnd, invocations, errors, throttles },
-            { source: 'cloudwatch' as const, summary: 'Read aggregate signals for the bound Runtime.' },
+            { windowStart, windowEnd, invocations, errors, throttles, ...(probe && { recordedProbe: probe }) },
+            {
+              source: 'cloudwatch' as const,
+              summary: probe?.outcome === 'healthy' ? 'Recorded Runtime health probe returned HTTP 200.' :
+                probe ? 'Recorded Runtime controlled invalid-operation probe returned HTTP 424.' :
+                  'Read aggregate signals for the bound Runtime.',
+            },
             read.privateReceipt,
           );
         }

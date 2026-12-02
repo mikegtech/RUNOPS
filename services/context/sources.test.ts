@@ -3,6 +3,8 @@ import { deepStrictEqual, strictEqual } from 'node:assert/strict';
 import { test } from 'node:test';
 import { readPinnedRunbook } from './runbook.js';
 import { readBoundRuntimeSignals } from './signals.js';
+import { readRecordedProbe } from './probe.js';
+import { createPrivateTrialHandler } from './lab.js';
 
 test('reads an exact reviewed runbook pin and denies changed bytes', () => {
   const markdown = '# Synthetic fixture\n\n*Draft pending review.*\n\n1. Read scoped evidence.\n';
@@ -54,4 +56,59 @@ test('makes no telemetry call without a validated binding', async () => {
     throw new Error('unexpected provider call');
   });
   deepStrictEqual(response, { status: 'unavailable', reason: 'insufficient_evidence' });
+});
+
+test('preserves controlled invalid-operation probe evidence without fabricating metrics', async () => {
+  const recorded = JSON.stringify({
+    targetRef: 'synthetic-canary', runtimeVersion: '2', outcome: 'controlled-invalid-operation',
+    httpStatus: 424, stopVerified: true, probeRequestId: 'private-probe-fixture',
+  });
+  const result = await readRecordedProbe({
+    targetRef: 'synthetic-canary', runtimeVersion: '2', probeOutcome: 'controlled-invalid-operation',
+    startTime: Date.parse('2026-12-02T12:00:00Z'), endTime: Date.parse('2026-12-02T12:00:04Z'),
+    sha256: createHash('sha256').update(recorded).digest('hex'),
+  }, async () => ({ messages: [recorded] }));
+  strictEqual(result.status, 'observed');
+  if (result.status === 'observed') {
+    strictEqual(result.observation.errors, null);
+    deepStrictEqual(result.observation.recordedProbe, {
+      kind: 'recorded-probe', outcome: 'controlled-invalid-operation',
+      runtimeVersion: '2', httpStatus: 424, stopVerified: true,
+    });
+  }
+});
+
+test('retains a scoped observation and allowlisted provider correlation only in the private ledger', async () => {
+  const binding = {
+    investigationId: 'synthetic-investigation', targetRef: 'synthetic-target',
+    privateSessionRef: 'synthetic-session', expiresAtMs: Date.now() + 10_000,
+    gatewayId: 'fixture-gateway', targetId: 'fixture-lambda-target', targetName: 'fixture',
+  };
+  const entries: unknown[] = [];
+  const handler = createPrivateTrialHandler(binding, {}, async message => {
+    entries.push(JSON.parse(message));
+  }, {
+    inspectRegistry: async () => ({
+      status: 'observed',
+      observation: {
+        provider: 'aws-agent-registry', recordType: 'AGENT', runtime: 'agentcore-runtime',
+        owner: 'bound-account', provenance: 'auto-detected-runtime', eligibility: 'eligible',
+        quarantineStatus: 'not_reported', discoverability: 'not_returned',
+      },
+      privateReceipt: { registryRequestId: 'fixture-provider-req', raw: 'discarded-value' },
+    }),
+  });
+  const result = await handler({ investigationId: binding.investigationId }, { clientContext: { custom: {
+    bedrockAgentCoreGatewayId: binding.gatewayId, bedrockAgentCoreTargetId: binding.targetId,
+    bedrockAgentCoreToolName: 'fixture___runops_inspect_registry', bedrockAgentCoreAwsRequestId: 'fixture-gateway-req',
+  } } });
+  strictEqual(result.status, 'observed');
+  if (result.status !== 'observed') return;
+  deepStrictEqual(entries, [{
+    evidenceId: result.evidence.evidenceId, tool: 'runops_inspect_registry',
+    observedAt: result.evidence.observedAt, investigationId: binding.investigationId,
+    targetRef: binding.targetRef, gatewayRequestId: 'fixture-gateway-req',
+    observation: result.observation, providerReceipt: { registryRequestId: 'fixture-provider-req' },
+  }]);
+  strictEqual(JSON.stringify(result).includes('fixture-provider-req'), false);
 });

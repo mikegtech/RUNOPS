@@ -46,3 +46,9 @@ The private trial package contained the two reviewed runbook revisions at their 
 The exact dedicated Runtime and endpoint read back as ready and in the verified account. The private Infra probe receipt matched the bound target version. The scoped Runtime log streams lacked a usable positive probe event, so the signal tool retained its unavailable result. The Lambda role's sole source-related write remained scoped to the exact private evidence stream.
 
 After the proof, the short-lived investigation binding was removed. A live read-back and invocation confirmed the Lambda again denied unbound calls.
+
+## Sprint 3 private Registry
+
+The owner approved the Registry service-linked role, managed workload identity, and Config recorder. The private Registry read back as `READY` with `ACCOUNT` auto-detection `ACTIVE`. It uses AWS IAM authorization and manual approval. Exact RAM read-back found zero active shares. The dedicated Config recorder is recording with `INTERNAL` scope and includes AgentCore Runtimes. AWS documents that discovery of preexisting resources can take up to 20 minutes on first setup. [Auto-detection troubleshooting](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/registry-troubleshooting.html) · [AWS Config recording scope](https://docs.aws.amazon.com/config/latest/developerguide/stop-start-recorder.html)
+
+Infra verified healthy HTTP 200 and a controlled invalid-operation HTTP 424 against the same disposable Runtime version. An independent operator metric read covered their shared aggregate window. Context wrote two approved bounded probe copies into separate private streams and read back both exact pins. IAM simulation allowed the two exact reads and denied reading the neighboring evidence stream. The AWS Lambda code read back successfully and denied invocation while unbound.
