@@ -8,7 +8,7 @@ export const Route = createRootRoute({
     meta: [
       { charSet: 'utf-8' },
       { name: 'viewport', content: 'width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content' },
-      { title: 'RUNOPS — Enterprise Agent Operations V1.1' },
+      { title: 'RUNOPS — Enterprise Agent Operations V1.1.1' },
     ],
     links: [{ rel: 'stylesheet', href: styles }],
   }),

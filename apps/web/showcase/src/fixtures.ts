@@ -455,6 +455,7 @@ export const workSeed: WorkItem[] = [
 export const evidence: EvidenceItem[] = [
   {
     id: "EV-101",
+    channel: "bma",
     name: "Managed session receipt",
     source: "Bedrock Managed Agents",
     time: "10:38",
@@ -463,6 +464,7 @@ export const evidence: EvidenceItem[] = [
   },
   {
     id: "EV-102",
+    channel: "omni",
     name: "Runtime failure sample",
     source: "CloudWatch Omni",
     time: "10:41",
@@ -471,6 +473,7 @@ export const evidence: EvidenceItem[] = [
   },
   {
     id: "EV-103",
+    channel: "gateway",
     name: "Scoped MCP tool receipt",
     source: "AgentCore Gateway",
     time: "10:39",
@@ -479,6 +482,7 @@ export const evidence: EvidenceItem[] = [
   },
   {
     id: "EV-104",
+    channel: "registry",
     name: "Registry snapshot",
     source: "Agent Registry",
     time: "10:39",
@@ -487,6 +491,7 @@ export const evidence: EvidenceItem[] = [
   },
   {
     id: "EV-105",
+    channel: "knowledge",
     name: "Pinned containment runbook",
     source: "Knowledge repository",
     time: "10:40",
@@ -495,6 +500,7 @@ export const evidence: EvidenceItem[] = [
   },
   {
     id: "EV-106",
+    channel: "coding",
     name: "Token usage comparison",
     source: "Coding Agent Insights",
     time: "10:37",
@@ -503,6 +509,7 @@ export const evidence: EvidenceItem[] = [
   },
   {
     id: "EV-107",
+    channel: "runtime",
     name: "Queue delay sample",
     source: "AgentCore Runtime",
     time: "10:33",
@@ -511,6 +518,7 @@ export const evidence: EvidenceItem[] = [
   },
   {
     id: "EV-108",
+    channel: "recovery",
     name: "Bounded retry recommendation",
     source: "PROMPTLOCK evidence store",
     time: "10:30",
@@ -522,6 +530,7 @@ export const evidence: EvidenceItem[] = [
 export const invSeed: Investigation[] = [
   {
     id: "INV-042",
+    executionProvider: "bedrock-managed-agents",
     name: "Runtime probe failures",
     agent: "AG-001",
     severity: "High",
@@ -534,6 +543,7 @@ export const invSeed: Investigation[] = [
   },
   {
     id: "INV-041",
+    executionProvider: "claude-managed-agents",
     name: "Unusual context token usage",
     agent: "AG-005",
     severity: "Medium",
@@ -546,6 +556,7 @@ export const invSeed: Investigation[] = [
   },
   {
     id: "INV-040",
+    executionProvider: "bedrock-managed-agents",
     name: "Delayed queue callbacks",
     agent: "AG-010",
     severity: "Medium",
@@ -558,6 +569,7 @@ export const invSeed: Investigation[] = [
   },
   {
     id: "INV-039",
+    executionProvider: "agentcore-runtime",
     name: "Recovery retry window",
     agent: "AG-003",
     severity: "Low",

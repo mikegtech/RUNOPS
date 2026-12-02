@@ -3,8 +3,8 @@ import { Box, Badge, Button, Facts, IconButton } from '../components'
 import { Icon } from '../icons'
 import type { ProductLocation } from '../routes'
 import { catalog, downloadCatalog, getIntegration, type IntegrationId } from './catalog'
-import { contextLabel, resolveResources, threadKey, type HelpContext, type ObservabilityMetric } from './context'
-import { curatedKnowledge, selectKnowledgeIntegration, type Citation } from './knowledge'
+import { contextLabel, providerNames, resolveResources, threadKey, type HelpContext, type ObservabilityMetric } from './context'
+import { curatedKnowledge, knowledgeSuggestions, selectKnowledgeIntegration, type Citation } from './knowledge'
 import { qualificationsFor, type Maturity, type Qualification } from './qualification'
 import './help.css'
 
@@ -12,18 +12,7 @@ export type HelpTab = 'resources' | 'knowledge' | 'general' | 'maturity'
 export type HelpSelection = { tab: HelpTab; service?: IntegrationId }
 export type HelpTourStop = { route: ProductLocation; metric?: ObservabilityMetric; integration?: IntegrationId }
 
-const providerNames = {
-  'bedrock-managed-agents': 'Bedrock Managed Agents', 'agentcore-runtime': 'AgentCore Runtime', 'openai-codex': 'OpenAI Codex',
-  'claude-code': 'Claude Code', 'claude-managed-agents': 'Claude Managed Agents', 'partner-runtime': 'Partner runtime',
-}
-
-const questions = [
-  'Why does RUNOPS use AgentCore Gateway?', 'How are BMA sessions isolated?', 'How does Agent Registry discover workloads?',
-  'What permissions does this service require?', 'How is this integration priced?', 'How can I implement this in another application?',
-  'What has RUNOPS actually verified for this service?',
-]
-
-type Entry = { role: 'You' | 'AWS Knowledge · illustrative response'; text: string; citations?: Citation[] }
+type Entry = { role: 'You' | 'AWS Knowledge · illustrative response'; text: string; scope?: string; citations?: Citation[] }
 type Conversation = { draft: string; messages: Entry[] }
 interface Props {
   element: RefObject<HTMLDialogElement | null>
@@ -33,6 +22,7 @@ interface Props {
   visible: boolean
   close(minimize?: boolean): void
   operational(): void
+  browse(): void
   tour(stop: HelpTourStop): void
   walkthrough(): void
   notify(text: string): void
@@ -60,7 +50,7 @@ export function QualificationDetails({ records }: { records: Qualification[] }) 
   </section>)}</>
 }
 
-export function HelpDrawer({ element, context, selection, select, visible, close, operational, tour, walkthrough, notify, extraQualifications }: Props) {
+export function HelpDrawer({ element, context, selection, select, visible, close, operational, browse, tour, walkthrough, notify, extraQualifications }: Props) {
   const { tab, service } = selection
   const [expanded, setExpanded] = useState(false)
   const [threads, setThreads] = useState<Record<string, Conversation>>({})
@@ -96,12 +86,21 @@ export function HelpDrawer({ element, context, selection, select, visible, close
     if (visible && tab === 'knowledge' && conversation.messages.length && panel.current) panel.current.scrollTop = panel.current.scrollHeight
   }, [conversation.messages.length])
 
-  function send(question: string) {
+  function send(question: string, suggested?: IntegrationId) {
     const text = question.trim().slice(0, 1600)
-    if (!text || !resolved) return
-    const integration = selectKnowledgeIntegration(text, service, resolved.integrations)
-    const answer = curatedKnowledge.answer({ question: text, integration })
-    const replies: Entry[] = [{ role: 'You', text }, { role: 'AWS Knowledge · illustrative response', ...answer }]
+    if (!text || !resolved || !context) return
+    const selected = service ?? context.integration
+    const candidates = resolved.direct.map(item => item.id)
+    const integration = suggested ?? selectKnowledgeIntegration(text, selected, candidates)
+    const scope = integration && selected && integration !== selected
+      ? `Answer context changed from ${getIntegration(selected).name} to ${getIntegration(integration).name}.`
+      : integration ? getIntegration(integration).name : undefined
+    const answer = integration ? curatedKnowledge.answer({ question: text, integration }) : {
+      text: candidates.length || selected ? 'Which integration should I focus on? Pick a contextual question below or name the service.'
+        : resolved.note ?? 'Choose a specific record or connection to ask about its documentation.',
+      citations: [],
+    }
+    const replies: Entry[] = [{ role: 'You', text }, { role: 'AWS Knowledge · illustrative response', scope, ...answer }]
     setThreads(previous => ({ ...previous, [key]: {
       draft: '', messages: [...(previous[key]?.messages ?? []), ...replies].slice(-40),
     } }))
@@ -148,16 +147,18 @@ export function HelpDrawer({ element, context, selection, select, visible, close
           <div className="read-only-note"><Icon name="security" size={15} />Read-only knowledge. No operational authority.</div>
           <div className="knowledge-log" role="log" aria-label="Simulated AWS Knowledge conversation">{conversation.messages.map((message, index) =>
             <article key={index} className={message.role === 'You' ? 'knowledge-message user' : 'knowledge-message'}>
-              <strong>{message.role}</strong><p>{message.text}</p>
-              {message.citations && <div className="knowledge-citations">{message.citations.map((citation, index) => <ResourceLink key={citation.url}
+              <strong>{message.role}</strong>{message.scope && <small className="meta">{message.scope}</small>}<p>{message.text}</p>
+              {!!message.citations?.length && <div className="knowledge-citations">{message.citations.map((citation, index) => <ResourceLink key={citation.url}
                 title={index + 1 + '. ' + citation.title} url={citation.url} />)}</div>}
             </article>)}</div>
-          {conversation.messages.length ? <button type="button" className="help-back" onClick={() => {
+          {conversation.messages.length > 0 && <button type="button" className="help-back" onClick={() => {
             setThreads(previous => ({ ...previous, [key]: { draft: '', messages: [] } }))
             input.current?.focus()
-          }}><Icon name="refresh" size={14} />Restart this example</button> :
-            <div className="knowledge-suggestions">{(service ? questions.slice(3) : questions).map(question => <button type="button" key={question} onClick={() => send(question)}>
-              {question}<Icon name="chev" size={14} />
+          }}><Icon name="refresh" size={14} />Restart this example</button>}
+          {(!conversation.messages.length || !conversation.messages.at(-1)?.scope) &&
+            <div className="knowledge-suggestions">{knowledgeSuggestions(context, service).map(question => <button type="button"
+              key={question.text} onClick={() => send(question.text, question.integration)}>
+              {question.text}<Icon name="chev" size={14} />
             </button>)}</div>}
         </> : tab === 'general' ? <GeneralHelp context={context} tour={tour} walkthrough={walkthrough} notify={notify} />
           : tab === 'maturity' ? <>
@@ -171,20 +172,32 @@ export function HelpDrawer({ element, context, selection, select, visible, close
             requestAnimationFrame(() => input.current?.focus({ preventScroll: true }))
           }} /> : <>
             <section className="help-about"><span className="eyebrow">ABOUT THIS SCREEN</span>
-              <h3>{context.recordName ?? contextLabel(context)}</h3><p>{resolved.screen.purpose}</p>
-              {context.record?.provider && <div className="agent-help-line"><Icon name="layers" size={14} />
-                {providerNames[context.record.provider]}{context.record.source && <> · {context.record.source}</>}</div>}
+              <h3>{context.subsection === 'appearance' ? 'Appearance' : context.evidence?.label ?? context.recordName ?? contextLabel(context)}</h3><p>{resolved.note ?? resolved.screen.purpose}</p>
+              {context.subsection !== 'appearance' && (context.record?.kind === 'agent' && context.agent?.provider || context.record?.kind === 'investigation' && context.record.executor) &&
+                <div className="agent-help-line"><Icon name="layers" size={14} />
+                  {context.record.kind === 'investigation' && context.record.executor ? providerNames[context.record.executor] :
+                    context.agent?.provider && providerNames[context.agent.provider]}
+                  {context.record.kind === 'agent' && context.agent?.discovery && <> · {context.agent.discovery === 'registry' ? 'AWS Registry' : 'Application session'}</>}
+                </div>}
               <details><summary>What to know<Icon name="down" size={14} /></summary>
                 <dl className="help-explainer"><dt>What you’re seeing</dt><dd>{resolved.screen.represents}</dd><dt>Things you can do</dt><dd>{resolved.screen.actions}</dd>
                   <dt>Terminology</dt><dd>{resolved.screen.terms}</dd><dt>Operational boundary</dt><dd>{resolved.screen.boundary}</dd></dl></details>
             </section>
-            <div className="help-sectionhead"><div><h3>AWS services used here</h3><p>Selected for this workspace{context.location.record ? ' and record' : ''}.</p></div>
-              <span className="help-count">{resolved.integrations.filter(id => getIntegration(id).kind === 'aws').length}</span></div>
-            <div className="catalog-note"><Icon name="info" size={15} />Documentation explains a service. Qualification describes what RUNOPS has proven.</div>
-            {resolved.integrations.map(id => <ServiceCard id={id} records={records(id)} key={id} open={() => {
-              select({ tab: 'resources', service: id })
-              requestAnimationFrame(() => panel.current?.focus())
-            }} />)}
+            {!!resolved.direct.length && <>
+              <div className="help-sectionhead"><div><h3>Relevant integrations</h3><p>Selected for this view.</p></div>
+                <span className="help-count">{resolved.direct.length}</span></div>
+              <div className="catalog-note"><Icon name="info" size={15} />Documentation explains a service. Qualification describes what RUNOPS has proven.</div>
+              {resolved.direct.map(item => <ServiceCard id={item.id} reason={item.reason} records={records(item.id)} key={item.id} open={() => {
+                select({ tab: 'resources', service: item.id })
+                requestAnimationFrame(() => panel.current?.focus())
+              }} />)}
+            </>}
+            {!!resolved.supporting.length && <details className="implementation-guide">
+              <summary>Supporting integrations<Icon name="down" size={14} /></summary>
+              {resolved.supporting.map(item => <ServiceCard id={item.id} reason={item.reason} records={records(item.id)} key={item.id}
+                open={() => select({ tab: 'resources', service: item.id })} />)}
+            </details>}
+            <Button variant="sm" icon="connect" onClick={browse}>Browse all integrations</Button>
             {!!resolved.providers.length && <section className="general-block"><h4>Model-provider resources</h4>
               {resolved.providers.map(resource => <ResourceLink key={resource.id} {...resource} />)}</section>}
             <button type="button" className="qualification-link" onClick={() => select({ tab: 'maturity' })}><Icon name="security" size={16} />
@@ -209,10 +222,10 @@ export function HelpDrawer({ element, context, selection, select, visible, close
   </dialog>
 }
 
-function ServiceCard({ id, records, open }: { id: IntegrationId; records: Qualification[]; open(): void }) {
+function ServiceCard({ id, reason, records, open }: { id: IntegrationId; reason: string; records: Qualification[]; open(): void }) {
   const service = getIntegration(id)
   return <article className="resource-card"><header><Box icon={service.icon} /><div><h4>{service.name}</h4><span className="meta">{service.capability}</span></div></header>
-    <p>{service.why}</p><div className="qualification-line">
+    <p>{reason}</p><div className="qualification-line">
       {[...new Set(records.map(row => row.state))].map(state => <QualificationBadge key={state} state={state} />)}</div>
     <div className="resource-quicklinks">{service.resources.slice(0, 2).map(resource => <ResourceLink key={resource.id} {...resource} />)}</div>
     <button className="resource-more" type="button" onClick={open}>Integration guide &amp; qualification<Icon name="chev" size={15} /></button>
@@ -270,7 +283,7 @@ function GeneralHelp({ context, tour, walkthrough, notify }: Pick<Props, 'tour' 
   ]
   if (context.mode === 'showcase') stops.splice(1, 0, ['RUNOPS Supervisor', { route: { section: 'agents', record: 'AG-002' } }])
   return <>
-    <div className="help-sectionhead"><div><span className="eyebrow">RUNOPS V1.1</span><h3>Help, walkthroughs &amp; feedback</h3></div></div>
+    <div className="help-sectionhead"><div><span className="eyebrow">RUNOPS V1.1.1</span><h3>Help, walkthroughs &amp; feedback</h3></div></div>
     <p className="help-copy">Help follows your workspace and selected record. External resources open in a new tab.</p>
     <div className="help-shortcuts"><span><kbd>Ctrl / ⌘ K</kbd>Search workspace</span><span><kbd>?</kbd>Contextual help</span><span><kbd>Esc</kbd>Close drawer</span></div>
     <section className="general-block"><h4>Explore contextual help</h4><p>Each stop opens learning resources for that context.</p>

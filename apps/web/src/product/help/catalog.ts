@@ -2,7 +2,7 @@ import data from './catalog.json'
 import type { IconName } from '../icons'
 import type { Destination } from '../routes'
 
-export const integrationIds = ['bma', 'runtime', 'registry', 'gateway', 'omni', 'coding', 'identity', 'iam', 'continuum', 'quick', 'acp', 'gdb'] as const
+export const integrationIds = ['bma', 'runtime', 'registry', 'gateway', 'omni', 'coding', 'identity', 'iam', 'continuum', 'quick', 'acp', 'gdb', 'cloudwatch'] as const
 export type IntegrationId = typeof integrationIds[number]
 export type ExecutionProvider = 'bedrock-managed-agents' | 'agentcore-runtime' | 'openai-codex' | 'claude-code' | 'claude-managed-agents' | 'partner-runtime'
 
@@ -71,7 +71,7 @@ export function isResourceUrl(value: string) {
       return ['','?region=us-east-1'].includes(url.search)
         && /^\/(?:cloudwatch|agent-registry)(?:\/|$)/.test(url.pathname)
     }
-    return ['aws.amazon.com', 'docs.aws.amazon.com', 'learn.chatgpt.com', 'code.claude.com'].includes(url.hostname) && !url.search
+    return ['aws.amazon.com', 'docs.aws.amazon.com', 'learn.chatgpt.com', 'code.claude.com', 'opentelemetry.io'].includes(url.hostname) && !url.search
   } catch {
     return false
   }

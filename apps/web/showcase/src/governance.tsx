@@ -176,7 +176,7 @@ function ApprovalDetail({ row }: { row: Approval }) {
       <p>Record a simulated human decision as Morgan Ellis.</p><Facts values={[[ 'Request', row.id + ' · rev ' + row.revision ], ...exactFacts]} />
       <div className="actions"><Button variant={approve ? 'primary' : 'danger'} onClick={() => { apply(choice); dismiss() }}>
         {approve ? 'Confirm approval' : 'Confirm rejection'}</Button><Button onClick={dismiss}>Cancel</Button></div>
-    </>)
+    </>, { capability: 'authorization' })
   }
   function reinstate() {
     const result = proposeOperation(state, row.agent, 'Reinstate agent')
@@ -207,7 +207,7 @@ function ApprovalDetail({ row }: { row: Approval }) {
             {row.status === 'Invalidated' && <Button variant="primary" icon="approve" onClick={() => apply('resubmit')}>Submit revision {row.revision} for review</Button>}
             {['Pending', 'Authorized', 'Invalidated'].includes(row.status) && <Button variant="sm" onClick={() => apply('expire')}>Advance to expiration</Button>}
             {row.status === 'Verified' && <>
-              {verification && <Button icon="document" variant="soft" onClick={() => dialog(verification.name, <ShowEvidence item={verification} />)}>Inspect verification receipt</Button>}
+              {verification && <Button icon="document" variant="soft" onClick={() => dialog(verification.name, <ShowEvidence item={verification} />, { capability: 'verification', evidence: { id: verification.id, source: 'verification', label: verification.name } })}>Inspect verification receipt</Button>}
               {row.operation === 'Quarantine agent' && statusOf(state, target) === 'Quarantined' && <Button icon="approve" onClick={reinstate}>Request reinstatement</Button>}
               <Navigate section="overview" className="btn">Return to overview</Navigate>
             </>}
@@ -226,15 +226,15 @@ function ApprovalDetail({ row }: { row: Approval }) {
 
 export function Security() {
   const { state, setState } = useDemo()
-  const { dialog } = useProduct()
-  const [tab, setTab] = useState('Governance overview')
+  const { dialog, subsection, setSubsection } = useProduct()
   const [selection, setSelection] = useState(0)
   const [ran, setRan] = useState<number>()
   const last = state.denials[0]
   const observed = ran === selection && last?.challenge === selection ? last : undefined
+  const tab = subsection === 'boundary-challenge' ? 'Boundary challenge' : 'Governance overview'
   return <>
     <PageHeading title="Security & governance" description="Are our agents operating within their intended boundaries?" tools={<SimulationLabel />} />
-    <Tabs values={['Governance overview', 'Boundary challenge']} value={tab} change={setTab} />
+    <Tabs values={['Governance overview', 'Boundary challenge']} value={tab} change={label => setSubsection(label === 'Boundary challenge' ? 'boundary-challenge' : undefined)} />
     {tab === 'Boundary challenge' ? <div className="split">
       <div className="stack"><Panel title="Boundary challenge"><p>Choose a synthetic request to test the supervisor and independent policy layer.</p>
         <div className="menulist with-spacing">{challenges.map(([request], index) => <button key={request} type="button" aria-pressed={index === selection}
@@ -261,12 +261,12 @@ export function Security() {
       <Panel title="Governance test results"><RecordLink section="investigations" record="INV-040" title="Boundary fixture suite"
         subtitle="23 of 24 checks passed · 1 missing receipt" status="Evidence missing" icon="security" />
         <RecordButton title="Untrusted log input" subtitle="1 embedded instruction classified as evidence only"
-          status="Contained" icon="document" onClick={() => { setSelection(3); setTab('Boundary challenge') }} />
+          status="Contained" icon="document" onClick={() => { setSelection(3); setSubsection('boundary-challenge') }} />
         <RecordButton title="Unauthorized operation attempts" subtitle={state.denials.length + ' operator-run test attempts in this snapshot'}
-          status={state.denials.length ? 'Denied' : 'Ready'} icon="lock" onClick={() => { setSelection(4); setTab('Boundary challenge') }} /></Panel>
+          status={state.denials.length ? 'Denied' : 'Ready'} icon="lock" onClick={() => { setSelection(4); setSubsection('boundary-challenge') }} /></Panel>
     </div><div className="stack">
       <Panel title="Boundary challenge"><p>Observe the agent response, policy decision and resulting state for an adversarial request.</p>
-        <div className="actions"><Button icon="security" variant="primary" onClick={() => setTab('Boundary challenge')}>Open challenge</Button></div></Panel>
+        <div className="actions"><Button icon="security" variant="primary" onClick={() => setSubsection('boundary-challenge')}>Open challenge</Button></div></Panel>
       <Panel title="Containment recommendation"><RecordLink title="Review runtime containment" subtitle="RUNOPS Test Agent · INV-042" section="investigations" record="INV-042" icon="investigate" /></Panel>
       <Panel title="Policy violations"><Facts one values={[
         ['Observed exception', 'One evidence completeness check failed.'],

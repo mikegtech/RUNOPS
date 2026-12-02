@@ -1,28 +1,24 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
-import { Box, Button, Facts, IconButton, ProductContext, SimulationLabel, type ProductActions } from './components'
+import { Box, Button, Facts, IconButton, ProductContext, SimulationLabel, useProduct, type ProductActions } from './components'
 import { Icon, ProductMark } from './icons'
 import { HelpDrawer, type HelpSelection, type HelpTourStop } from './help/drawer'
-import { contextLabel, type HelpContext, type HelpRecord, type ObservabilityMetric } from './help/context'
+import { contextLabel, threadKey, type ContextFocus, type HelpContext, type ObservabilityMetric, type Subsection } from './help/context'
 import type { IntegrationId } from './help/catalog'
 import type { Qualification } from './help/qualification'
 import { destinationName, destinations, primaryDestinations, routePath, type ProductLocation, type ProductMode, type Theme } from './routes'
 
-export interface AssistantContext {
-  location: ProductLocation
-  name: string
-}
-
 export interface AssistantContentProps {
-  context: AssistantContext
+  context: HelpContext
   visible: boolean
-  requestedPrompt?: { text: string; serial: number }
+  requestedPrompt?: { text: string; serial: number; scope: string }
 }
 
 interface ShellProps {
   mode: ProductMode
   location: ProductLocation
   recordName?: string
-  helpRecord?: HelpRecord
+  screenContext?: Pick<HelpContext, 'record' | 'agent' | 'application'>
+  projectionKey?: string
   qualifications?: Qualification[]
   navigate(route: ProductLocation): void
   url(route: ProductLocation): string
@@ -42,7 +38,8 @@ interface ShellProps {
   notifications?: { name: string; description: string; location: ProductLocation }[]
 }
 
-type DialogModel = { title: string; content: ReactNode; appearance?: 'account' }
+type DialogModel = { title: string; content: ReactNode; path: string; projectionKey?: string; focus?: ContextFocus; appearance?: 'account' }
+type DrawerFocus = { key: string; focus?: ContextFocus }
 
 function openNative(element: HTMLDialogElement | null) {
   if (element && !element.open) element.showModal()
@@ -56,17 +53,18 @@ export function ProductShell(props: ShellProps) {
   const environment = props.environment ?? (mode === 'showcase' ? 'Production' : 'Operator workspace')
   const [localTheme, setLocalTheme] = useState<Theme>('light')
   const theme = props.theme ?? localTheme
-  const [dialog, setDialog] = useState<DialogModel>()
+  const [storedDialog, setDialog] = useState<DialogModel>()
   const [menuShown, setMenuShown] = useState(false)
   const [notificationRead, setNotificationRead] = useState(false)
   const [toast, setToast] = useState('')
   const [drawer, setDrawer] = useState<'closed' | 'open' | 'minimized'>('closed')
   const [expanded, setExpanded] = useState(false)
-  const [assistantContext, setAssistantContext] = useState<AssistantContext>()
+  const [assistantFocus, setAssistantFocus] = useState<DrawerFocus>()
   const [requestedPrompt, setRequestedPrompt] = useState<AssistantContentProps['requestedPrompt']>()
   const [helpStatus, setHelpStatus] = useState<'closed' | 'open' | 'minimized'>('closed')
-  const [helpContext, setHelpContext] = useState<HelpContext>()
-  const [helpSelection, setHelpSelection] = useState<HelpSelection>({ tab: 'resources' })
+  const [helpFocus, setHelpFocus] = useState<DrawerFocus>()
+  const [subselection, setSubselection] = useState<{ path: string; subsection?: Subsection }>()
+  const [savedHelpSelection, setHelpSelection] = useState<HelpSelection>({ tab: 'resources' })
   const [helpMetric, setHelpMetric] = useState<ObservabilityMetric>('execution-success')
   const helpElement = useRef<HTMLDialogElement>(null)
   const helpButton = useRef<HTMLButtonElement>(null)
@@ -79,10 +77,33 @@ export function ProductShell(props: ShellProps) {
   const dialogOpener = useRef<HTMLElement | null>(null)
   const drawerOpener = useRef<HTMLElement | null>(null)
   const assistantClose = useRef<HTMLButtonElement>(null)
-  const assistantLearningContext = useRef<HelpContext>(undefined)
   const workspaceElement = useRef<HTMLElement>(null)
   const requestedLocation = useRef<string>(undefined)
   const sequence = useRef(0)
+
+  const path = routePath(location)
+  const defaultSubsection = mode === 'showcase' && props.screenContext?.record?.kind === 'agent' ? 'agent-operations' : undefined
+  const subsection = subselection?.path === path ? subselection.subsection ?? defaultSubsection : defaultSubsection
+  const setSubsection = (value?: Subsection) => setSubselection({ path, subsection: value })
+  const screen: HelpContext = { mode, workspace, environment, location, recordName, ...props.screenContext,
+    subsection, metric: location.section === 'observability' ? helpMetric : undefined }
+  const viewKey = (context: HelpContext) => JSON.stringify([threadKey(context), props.projectionKey])
+  const screenKey = viewKey(screen)
+  function currentDialog(candidate?: DialogModel) {
+    return candidate?.path === path && (!candidate.focus?.evidence || candidate.projectionKey === props.projectionKey)
+      ? candidate : undefined
+  }
+  const dialog = currentDialog(storedDialog)
+  const overlayFocus = dialog?.focus
+  const helpMatches = helpFocus?.key === screenKey
+  const helpContext = { ...screen, ...(helpMatches ? helpFocus.focus : undefined) }
+  const helpSelection: HelpSelection = helpMatches ? savedHelpSelection : { tab: 'resources' }
+  function selectHelp(selection: HelpSelection) {
+    if (!helpMatches) setHelpFocus({ key: screenKey })
+    setHelpSelection(selection)
+  }
+  const assistantScope = assistantFocus?.key === screenKey ? assistantFocus.focus : undefined
+  const assistantContext = { ...screen, ...assistantScope }
 
   useEffect(() => {
     if (props.theme) return
@@ -114,14 +135,29 @@ export function ProductShell(props: ShellProps) {
     dialogOpener.current?.focus({ preventScroll: true })
   }
 
-  function showDialog(title: string, content: ReactNode, appearance?: DialogModel['appearance']) {
+  function showDialog(title: string, content: ReactNode, focus?: ContextFocus, appearance?: DialogModel['appearance']) {
     if (!dialogElement.current?.open && document.activeElement instanceof HTMLElement) dialogOpener.current = document.activeElement
-    setDialog({ title, content, appearance })
+    setDialog({ title, content, path, projectionKey: props.projectionKey, focus, appearance })
   }
 
   useEffect(() => {
+    if (storedDialog && !dialog) {
+      closeDialog()
+      return
+    }
     if (dialog) openNative(dialogElement.current)
-  }, [dialog])
+  }, [storedDialog, dialog])
+
+  useEffect(() => {
+    if (!currentDialog(helpReturnDialog.current)) helpReturnDialog.current = undefined
+  }, [path, props.projectionKey])
+
+  useEffect(() => {
+    if (props.projectionKey === undefined) return
+    setHelpFocus(previous => previous && previous.key !== screenKey ? { key: screenKey } : previous)
+    setAssistantFocus(previous => previous && previous.key !== screenKey ? { key: screenKey } : previous)
+    if (!helpMatches) setHelpSelection({ tab: 'resources' })
+  }, [props.projectionKey])
 
   function closeAssistant(minimize = false) {
     drawerElement.current?.close()
@@ -131,48 +167,35 @@ export function ProductShell(props: ShellProps) {
   }
 
   function ask(prompt?: string, resume = false) {
-    if (helpElement.current?.open) {
-      helpElement.current.close()
-      setHelpStatus('minimized')
-    }
+    if (helpElement.current?.open) closeHelp(true, false)
     if (!resume && !drawerElement.current?.open && document.activeElement instanceof HTMLElement) drawerOpener.current = document.activeElement
+    const focus = resume ? assistantScope : overlayFocus
     if (dialogElement.current?.open) closeDialog()
-    if (!resume || !assistantContext) {
-      setAssistantContext({ location, name: recordName ?? destinationName(location.section) })
-      assistantLearningContext.current = learningContext()
-      setRequestedPrompt(undefined)
-    }
-    if (prompt) setRequestedPrompt({ text: prompt, serial: ++sequence.current })
+    setAssistantFocus({ key: screenKey, focus })
+    setRequestedPrompt(prompt ? { text: prompt, serial: ++sequence.current, scope: threadKey({ ...screen, ...focus }) } : undefined)
     setDrawer('open')
   }
 
-  function learningContext(target = location, selected?: IntegrationId, metric = helpMetric): HelpContext {
-    const current = routePath(target) === routePath(location)
-    return { mode, workspace, environment, location: target, recordName: current ? recordName : undefined,
-      record: current ? props.helpRecord : undefined, metric: target.section === 'observability' ? metric : undefined, integration: selected }
-  }
-
-  function openHelp(options?: { integration?: IntegrationId; general?: boolean; fromAssistant?: boolean; resume?: boolean; metric?: ObservabilityMetric }) {
+  function openHelp(options?: { integration?: IntegrationId; general?: boolean; fromAssistant?: boolean; resume?: boolean; metric?: ObservabilityMetric; knowledge?: boolean }) {
     if (props.paused) return
-    const resume = (options?.resume || (options?.fromAssistant && helpStatus === 'minimized'))
-      && helpContext && routePath(helpContext.location) === routePath(location)
-    if (resume && options?.fromAssistant) helpFromAssistant.current = true
+    const fromAssistant = options?.fromAssistant && assistantFocus
+    const focus = { ...(fromAssistant ? assistantScope : overlayFocus), ...(options?.integration ? { integration: options.integration } : {}) }
+    const context = options?.metric && location.section === 'observability' ? { ...screen, metric: options.metric } : screen
+    const previous = { ...helpContext, integration: helpSelection.service ?? helpContext.integration }
+    const returning = fromAssistant && helpStatus === 'minimized' && threadKey(previous) === threadKey({ ...context, ...focus })
+    const resume = helpMatches && (options?.resume || returning)
     if (!resume) {
       helpOpener.current = dialogElement.current?.open ? dialogOpener.current : document.activeElement instanceof HTMLElement ? document.activeElement : null
-      helpReturnDialog.current = options?.integration && dialogElement.current?.open ? dialog : undefined
-      helpFromAssistant.current = Boolean(options?.fromAssistant)
-      const snapshot = (options?.fromAssistant ? assistantLearningContext.current : undefined)
-        ?? learningContext(location, options?.integration, options?.metric)
-      setHelpContext(snapshot)
-      setHelpSelection({ tab: options?.general ? 'general' : 'resources', service: options?.integration })
-    }
+      helpReturnDialog.current = overlayFocus && dialogElement.current?.open ? dialog : undefined
+      setHelpFocus({ key: viewKey(context), focus })
+      setHelpSelection({ tab: options?.general ? 'general' : options?.knowledge ? 'knowledge' : 'resources', service: focus.integration })
+    } else if (options?.knowledge) setHelpSelection({ ...helpSelection, tab: 'knowledge' })
     if (dialogElement.current?.open) closeDialog()
     if (drawerElement.current?.open) {
       drawerElement.current.close()
       setDrawer('minimized')
       setRequestedPrompt(undefined)
     }
-    // Open synchronously after closing the other drawer so native modal focus is unambiguous.
     setHelpStatus('open')
   }
 
@@ -180,8 +203,9 @@ export function ProductShell(props: ShellProps) {
     helpElement.current?.close()
     setHelpStatus(minimize ? 'minimized' : 'closed')
     if (!restore) return
-    if (!minimize && helpReturnDialog.current) {
-      setDialog(helpReturnDialog.current)
+    const returnDialog = currentDialog(helpReturnDialog.current)
+    if (!minimize && helpMatches && returnDialog) {
+      setDialog(returnDialog)
       helpReturnDialog.current = undefined
       return
     }
@@ -195,27 +219,22 @@ export function ProductShell(props: ShellProps) {
     if (helpStatus !== 'open') return
     openNative(helpElement.current)
     helpElement.current?.querySelector<HTMLButtonElement>('[aria-label="Close Help"]')?.focus({ preventScroll: true })
-  }, [helpStatus, helpContext])
+  }, [helpStatus])
 
   function operationalFromHelp() {
-    const restoreAssistant = helpFromAssistant.current && assistantContext
     closeHelp(true, false)
     setRequestedPrompt(undefined)
-    if (restoreAssistant) {
-      setDrawer('open')
-    } else {
-      drawerOpener.current = helpOpener.current
-      const snapshot = helpContext ?? learningContext()
-      assistantLearningContext.current = snapshot
-      setAssistantContext({ location: snapshot.location, name: contextLabel(snapshot) })
-      setDrawer('open')
-    }
+    if (!assistantFocus || threadKey(assistantContext) !== threadKey(helpContext)) drawerOpener.current = helpOpener.current
+    const focus = { ...(helpMatches ? helpFocus.focus : undefined), integration: helpSelection.service ?? helpContext.integration }
+    setAssistantFocus({ key: screenKey, focus })
+    setDrawer('open')
   }
 
   function tour(stop: HelpTourStop) {
     if (stop.metric) setHelpMetric(stop.metric)
-    if (routePath(stop.route) === routePath(location)) {
-      setHelpContext(learningContext(location, stop.integration, stop.metric))
+    if (routePath(stop.route) === path) {
+      const next = stop.metric ? { ...screen, metric: stop.metric } : screen
+      setHelpFocus({ key: viewKey(next), focus: { integration: stop.integration } })
       setHelpSelection({ tab: 'resources', service: stop.integration })
       return
     }
@@ -264,14 +283,17 @@ export function ProductShell(props: ShellProps) {
   }, [location.section, location.record])
 
   useEffect(() => {
+    setSubselection(previous => previous?.path === path ? previous : undefined)
     const stop = tourTarget.current
-    if (stop && routePath(stop.route) === routePath(location)) {
+    if (stop && routePath(stop.route) === path) {
       tourTarget.current = undefined
       openHelp({ integration: stop.integration, metric: stop.metric })
-    } else if (helpStatus === 'open' && helpContext && routePath(helpContext.location) !== routePath(location)) {
-      openHelp()
     }
-  }, [location.section, location.record])
+  }, [path])
+
+  useEffect(() => {
+    if (requestedPrompt && requestedPrompt.scope !== threadKey(assistantContext)) setRequestedPrompt(undefined)
+  }, [screenKey])
 
   useEffect(() => {
     if (!props.paused && location.section === 'assistant' && drawer === 'closed') ask()
@@ -293,14 +315,12 @@ export function ProductShell(props: ShellProps) {
     }
     window.addEventListener('keydown', onSearch)
     return () => window.removeEventListener('keydown', onSearch)
-  }, [drawer, helpStatus, helpMetric, workspace, environment, recordName, props.helpRecord, props.search, props.paused, location, dialog])
+  }, [drawer, helpStatus, helpFocus, savedHelpSelection, assistantFocus, screenKey, props.search, props.paused, dialog])
 
-  const actions: ProductActions = { mode, location, workspace, environment, theme, setTheme, go, url, ask, openHelp, helpMetric, setHelpMetric,
+  const appearance = () => showDialog('Appearance', <AppearanceOptions />, { subsection: 'appearance' })
+  const actions: ProductActions = { mode, location, workspace, environment, theme, setTheme, go, url, ask, openHelp,
+    subsection, setSubsection, showAppearance: appearance, helpMetric, setHelpMetric,
     qualifications: props.qualifications ?? [], dialog: showDialog, dismiss: closeDialog, notify: setToast }
-  const appearance = () => showDialog('Appearance', <div className="menulist">
-    {(['light', 'dark'] as const).map(value => <button key={value} type="button" aria-pressed={value === theme}
-      onClick={() => { setTheme(value); closeDialog() }}><Icon name="sun" size={16} />{value === 'light' ? 'Light' : 'Dark'}</button>)}
-  </div>)
   const profile = () => showDialog('My profile', <Facts values={[
     ['Operator', name], ['Workspace', workspace], ['Role', mode === 'showcase' ? 'Run team operator · Fictional' : 'Authorized operator'],
     ['Team', mode === 'showcase' ? 'Platform Reliability' : 'Scoped RUNOPS access'],
@@ -332,7 +352,7 @@ export function ProductShell(props: ShellProps) {
       <button type="button" onClick={help}><Icon name="help" size={16} />Help and feedback</button>
       {signOut && <button type="button" onClick={endSession}><Icon name="logout" size={16} />Sign out</button>}
     </div>
-  </>, 'account')
+  </>, undefined, 'account')
 
   const choose = (kind: 'Workspace' | 'Environment', values: string[], selected: string, change?: (value: string) => void) =>
     showDialog(kind, <div className="menulist">{values.map(value => <button key={value} type="button" aria-pressed={value === selected}
@@ -437,7 +457,9 @@ export function ProductShell(props: ShellProps) {
     <dialog id="overlay" className={dialog?.appearance} ref={dialogElement} aria-labelledby="modal-title"
       onCancel={event => { event.preventDefault(); closeDialog() }} onClick={event => { if (event.target === event.currentTarget) closeDialog() }}>
       {dialog && <><header className="modalhead"><h2 id="modal-title">{dialog.title}</h2>
-        <IconButton icon="close" label="Close dialog" onClick={closeDialog} /></header><div className="modalbody">{dialog.content}</div></>}
+        <IconButton icon="close" label="Close dialog" onClick={closeDialog} /></header><div className="modalbody">{dialog.content}
+          {(dialog.focus?.evidence || dialog.focus?.capability) && <Button variant="sm" icon="help" onClick={() => openHelp()}>Help with this record</Button>}
+        </div></>}
     </dialog>
     <dialog id="assistant" className={expanded ? 'expanded' : undefined} ref={drawerElement}
       aria-labelledby="assistant-title" data-showcase-assistant={mode === 'showcase' ? '' : undefined}
@@ -459,10 +481,10 @@ export function ProductShell(props: ShellProps) {
           </button>
         </div>
       </header>
-      {assistantContext && <>
-        <div className="chatcontext"><Icon name="layers" size={14} /><span>Context</span><b>{assistantContext.name}</b>
+      {assistantFocus && <>
+        <div className="chatcontext"><Icon name="layers" size={14} /><span>Context</span><b>{contextLabel(assistantContext)}</b>
           <span className="mono">{mode === 'showcase' ? 'SIMULATED' : 'OPERATOR'}</span></div>
-        {assistant({ context: assistantContext, visible: drawer === 'open', requestedPrompt })}
+        {assistant({ context: assistantContext, visible: drawer === 'open', requestedPrompt: requestedPrompt?.scope === threadKey(assistantContext) ? requestedPrompt : undefined })}
         <button type="button" className="chat-help-link" onClick={() => openHelp({ fromAssistant: true })}>
           <Icon name="help" size={15} />Help &amp; AWS resources<Icon name="chev" size={14} /></button>
       </>}
@@ -470,8 +492,8 @@ export function ProductShell(props: ShellProps) {
     <button id="resume-chat" type="button" hidden={drawer !== 'minimized' || helpStatus !== 'closed'} onClick={() => ask(undefined, true)} aria-label="Resume assistant conversation">
       <Icon name="assistant" size={16} /> Resume assistant
     </button>
-    <HelpDrawer element={helpElement} context={helpContext} selection={helpSelection} select={setHelpSelection} visible={helpStatus === 'open'}
-      close={closeHelp} operational={operationalFromHelp} tour={tour} notify={setToast} extraQualifications={props.qualifications ?? []}
+    <HelpDrawer element={helpElement} context={helpFocus ? helpContext : undefined} selection={helpSelection} select={selectHelp} visible={helpStatus === 'open'}
+      close={closeHelp} operational={operationalFromHelp} browse={() => go({ section: 'connections' })} tour={tour} notify={setToast} extraQualifications={props.qualifications ?? []}
       walkthrough={() => {
         const opener = helpOpener.current
         closeHelp(false, false)
@@ -483,6 +505,15 @@ export function ProductShell(props: ShellProps) {
     </button>
     <div id="toast" className={toast ? 'show' : undefined} role="status" aria-live="polite">{toast}</div>
   </ProductContext.Provider>
+}
+
+function AppearanceOptions() {
+  const { theme, setTheme, dismiss, openHelp } = useProduct()
+  return <div className="menulist">
+    {(['light', 'dark'] as const).map(value => <button key={value} type="button" aria-pressed={value === theme}
+      onClick={() => { setTheme(value); dismiss() }}><Icon name="sun" size={16} />{value === 'light' ? 'Light' : 'Dark'}</button>)}
+    <button type="button" onClick={() => openHelp()}><Icon name="help" size={16} />Help with appearance</button>
+  </div>
 }
 
 function SearchResults({ search, go }: { search: ShellProps['search']; go: (location: ProductLocation) => void }) {

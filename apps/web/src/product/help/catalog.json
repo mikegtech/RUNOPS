@@ -156,6 +156,13 @@
           "description": ""
         },
         {
+          "id": "runtime-performance-metrics",
+          "title": "AgentCore Runtime performance metrics",
+          "category": "Integration documentation",
+          "url": "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-observability.html",
+          "description": "Find runtime telemetry and measurements for a scoped endpoint."
+        },
+        {
           "id": "runtime-isolated-sessions",
           "title": "Isolated sessions",
           "category": "Integration documentation",
@@ -433,6 +440,13 @@
           "category": "Service overview",
           "url": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/coding-agents-insights.html",
           "description": ""
+        },
+        {
+          "id": "coding-opentelemetry-token-instrumentation",
+          "title": "OpenTelemetry token instrumentation",
+          "category": "Integration documentation",
+          "url": "https://opentelemetry.io/blog/2026/genai-observability/",
+          "description": "GenAI client token histograms and input/output token dimensions."
         },
         {
           "id": "coding-connect-openai-codex-telemetry",
@@ -744,6 +758,45 @@
         "check": "Check that an independently qualified integration exists for the intended capability."
       },
       "resources": []
+    },
+    {
+      "id": "cloudwatch",
+      "name": "Amazon CloudWatch",
+      "short": "CloudWatch",
+      "icon": "observe",
+      "description": "CloudWatch aggregates metric samples across named periods and dimensions.",
+      "why": "RUNOPS correlates scoped metrics with runtime probes and investigation receipts.",
+      "capability": "Metric statistics and runtime observations",
+      "kind": "aws",
+      "architecture": "https://github.com/mikegtech/RUNOPS/blob/ec97ffedfc2bdcdadae48764bb7cb90424305c54/docs/operations/sprint3-evidence.md",
+      "workspaces": [
+        "observability",
+        "investigations"
+      ],
+      "resourceTypes": [
+        "runtime-metrics",
+        "latency"
+      ],
+      "providers": [
+        "agentcore-runtime"
+      ],
+      "guidance": {
+        "steps": [
+          "Select the metric and its exact runtime or endpoint dimensions.",
+          "Choose the same period and scope for the comparison.",
+          "Read p95 beside the sample count and verify the result against the scoped investigation."
+        ],
+        "check": "Check units, dimensions and sample volume before drawing conclusions from tail latency."
+      },
+      "resources": [
+        {
+          "id": "cloudwatch-statistics",
+          "title": "CloudWatch percentiles and metric statistics",
+          "category": "Integration documentation",
+          "url": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/Statistics-definitions.html",
+          "description": "How CloudWatch interprets p95 and other sample statistics."
+        }
+      ]
     }
   ],
   "screens": {

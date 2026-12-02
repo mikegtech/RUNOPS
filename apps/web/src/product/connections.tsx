@@ -16,7 +16,7 @@ export function Connections() {
     <div className="tilegrid with-spacing">{connectedServices.map(id => {
       const service = getIntegration(id)
       const records = qualificationsFor(id, mode, qualifications)
-      return <button type="button" className="panel tile" key={id} onClick={() => dialog(service.name, <ConnectionDetails id={id} />)}>
+      return <button type="button" className="panel tile" key={id} onClick={() => dialog(service.name, <ConnectionDetails id={id} />, { integration: id })}>
         <div className="tiletop"><Box icon="connect" /><QualificationBadge state={records[0]?.state ?? 'Integration unavailable'} /></div>
         <strong>{service.name}</strong><p>{service.capability}</p>
       </button>

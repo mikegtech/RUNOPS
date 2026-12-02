@@ -1,3 +1,6 @@
+import type { EvidenceSource } from '../../src/product/help/context'
+import type { ExecutionProvider } from '../../src/product/help/catalog'
+
 export type AgentStatus = 'Healthy' | 'Degraded' | 'Offline' | 'Quarantined'
 export interface Agent {
   id: string
@@ -16,6 +19,7 @@ export interface Agent {
 }
 
 export interface EvidenceItem {
+  channel?: EvidenceSource
   id: string
   name: string
   source: string
@@ -46,6 +50,7 @@ export interface KnowledgeDocument {
 }
 
 export interface Investigation {
+  executionProvider?: ExecutionProvider
   id: string
   name: string
   agent: string

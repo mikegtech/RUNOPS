@@ -25,7 +25,7 @@ type SignedSession = Extract<SessionView, { signedIn: true }>
 export function OperatorPages({ location, session }: { location: ProductLocation; session: SignedSession }) {
   const { section, record } = location
   const { workspace } = session
-  const { ask, dialog, dismiss, theme, setTheme } = useProduct()
+  const { ask, theme, showAppearance } = useProduct()
   if (record && !['agents', 'investigations', 'applications', 'knowledge'].includes(section)) return <UnavailableRecord section={section} />
   switch (section) {
     case 'agents': {
@@ -87,9 +87,7 @@ export function OperatorPages({ location, session }: { location: ProductLocation
     case 'settings':
       return <><PageHeading title="Settings" description="Operator preferences and integration status." />
         <div className="twocol"><Panel title="Operator preferences">
-          <RecordButton title="Appearance" subtitle={'Current theme · ' + theme} icon="sun" onClick={() => dialog('Appearance',
-            <div className="menulist">{(['light', 'dark'] as const).map(value => <button key={value} type="button" aria-pressed={theme === value}
-              onClick={() => { setTheme(value); dismiss() }}>{value === 'light' ? 'Light' : 'Dark'}</button>)}</div>)} />
+          <RecordButton title="Appearance" subtitle={'Current theme · ' + theme} icon="sun" onClick={showAppearance} />
         </Panel><Panel title="Workspace controls"><RecordLink title="Connections" subtitle="Managed services and integration maturity" section="connections" icon="connect" /></Panel></div></>
     case 'overview':
       return <UnavailableRecord section={section} />
@@ -144,7 +142,8 @@ function InvestigationPanel({ investigation }: { investigation: WorkspaceInvesti
     {view.recommendation && <Callout title="RUNOPS recommendation summary · Advisory">{view.recommendation.explanation}</Callout>}
     {view.evidence.map(item => <RecordButton key={item.evidenceId} title={sources[item.source]}
       subtitle={item.summary + ' · ' + utc(item.observedAt)} tone="blue" onClick={() => dialog(sources[item.source],
-        <Facts one values={[[ 'Evidence', item.summary ], ['Observed', utc(item.observedAt)], ['Source revision', item.sourceRevision ?? 'Unavailable']]} />)} />)}
+        <Facts one values={[[ 'Evidence', item.summary ], ['Observed', utc(item.observedAt)], ['Source revision', item.sourceRevision ?? 'Unavailable']]} />,
+        { evidence: { id: item.evidenceId, source: item.source, label: sources[item.source] } })} />)}
   </Panel>
 }
 
