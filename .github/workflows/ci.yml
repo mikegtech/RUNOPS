@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      AWS_EC2_METADATA_DISABLED: 'true'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+      - name: Validate the shared contract
+        run: node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --input-type=module -e 'await import("./packages/contracts/src/index.ts")'
+      - name: Build and check the workspace and Supervisor
+        run: |
+          if [[ -f apps/web/package.json || -f services/supervisor/package.json ]]; then
+            npm install --global pnpm@10.17.1
+          fi
+          if [[ -f apps/web/package.json ]]; then
+            pnpm --dir apps/web install --lockfile=false
+            pnpm --dir apps/web build
+            pnpm --dir apps/web check
+          fi
+          if [[ -f services/supervisor/package.json ]]; then
+            pnpm --dir services/supervisor install --lockfile=false
+            pnpm --dir services/supervisor check
+            pnpm --dir services/supervisor test
+          fi
+      - name: Check Registry context
+        run: |
+          if [[ -f services/context/registry.test.ts ]]; then
+            compiler="$RUNNER_TEMP/context-compiler"
+            output="$RUNNER_TEMP/context-tests"
+            npm install --prefix "$compiler" --ignore-scripts --no-audit --no-fund typescript@5.9.3 @types/node@24.10.1
+            "$compiler/node_modules/.bin/tsc" --module NodeNext --target ES2022 --strict \
+              --noUncheckedIndexedAccess --skipLibCheck --typeRoots "$compiler/node_modules/@types" \
+              --outDir "$output" services/context/registry.test.ts
+            node --test "$output/services/context/registry.test.js"
+          fi
+      - name: Check independent authorization
+        run: |
+          if [[ -d tests/governance ]]; then
+            node --test tests/governance/*.test.ts
+          fi
+      - name: Check infrastructure files without AWS access
+        run: |
+          if [[ -f infra/aws_preflight.py ]]; then
+            python3 -m py_compile infra/aws_preflight.py
+            python3 -m json.tool infra/codex-metrics-writer-policy.json > /dev/null
+          fi
