@@ -8,6 +8,14 @@ Quick invokes `runops_start_investigation` and `runops_get_investigation` throug
 
 The investigation service uses a provider-neutral entry point that accepts `StartInvestigation` and produces an `InvestigationView`. Underneath, BMA runs the new supervisor. Its AgentCore session tools read scoped Registry records, allowlisted CloudWatch evidence and approved knowledge over AgentCore Gateway. It returns a recommendation with references to observed evidence. Make missing or unavailable evidence explicit. Use MCP `2025-03-26` and live tool result verification for the BMA lane. Keep the BMA session role, Runtime execution role, Quick-facing connector identity, and control service role separate.
 
+| Supervisor tool | Arguments |
+| --- | --- |
+| `runops_inspect_registry` | `investigationId` |
+| `runops_read_runtime_signals` | `investigationId` |
+| `runops_lookup_runbook` | `investigationId`, `topic` |
+
+Bind the caller, investigation and target on the server. The supervisor uses the full discovered tool name, including any Gateway target prefix. An observed result returns `status`, `investigationId`, `targetRef`, `evidence` and a sanitized `observation`. An unavailable result returns the same scope and a reason code. The backend assigns an evidence ID after an authorized source read and records it in the private ledger. Verify cited IDs against that ledger before displaying them as observed facts.
+
 ## The control boundary
 
 Native approval and execution take place in a deterministic service. After mapping an opaque target reference to the exact account, Region, registry, auto-detected record, and dedicated target Runtime, the server builds a canonical plan. Bind the operator's expiring, single-use approval to the exact operation, verified target, reason, applicable precondition and policy revision. The server atomically claims the approval before dispatch. It rechecks ownership, runtime eligibility and expiry for that operation. An expired, replayed or materially changed action must stop before an AWS mutation.
@@ -18,7 +26,7 @@ The user-facing views show the application investigation ID, sanitized evidence 
 
 ## Owner gates
 
-- Establish an owner-approved cost and permission envelope for dedicated runtimes, the RUNOPS connector and its OAuth identity, and any supporting test resources. Keep them separate from PROMPTLOCK.
+- Keep dedicated runtimes, OAuth identities and test resources separate from PROMPTLOCK. Review narrow roles and service costs before provisioning. Confirm connector sharing with its owner.
 - Confirm the Registry scope before enabling auto-detection. Account scope discovers supported resources across that account and Region. Organization scope and shared Registry modifications require a separate decision.
 - Confirm the Omni domain/space scope, IAM roles, default Dataset forwarding, source groups and telemetry retention before setup. Evaluate Coding Agent Insights with one fresh session and telemetry-only credentials after the owner accepts the exported fields.
 - Record an explicit operator approval for each eligible quarantine and its reinstatement. Give the coordinator the evidence and validation result before any release or competition entry.
