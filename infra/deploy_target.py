@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import time
 import uuid
@@ -84,11 +85,74 @@ def configure_role(iam, account, artifact_arn, log_group=None):
     return role["Arn"]
 
 
+def prepare_runtime_log_group(aws, account, receipt):
+    arn = receipt.get("runtime_arn")
+    version = receipt.get("version")
+    if not isinstance(arn, str) or not isinstance(version, str):
+        raise ValueError("Target Runtime receipt is incomplete")
+    match = re.fullmatch(
+        rf"arn:aws:bedrock-agentcore:{REGION}:{re.escape(account)}:runtime/({NAME}-[A-Za-z0-9]{{10}})", arn
+    )
+    if (not match or match[1] != receipt.get("runtime_id") or receipt.get("endpoint") != "DEFAULT"
+            or not re.fullmatch(r"[1-9][0-9]{0,4}", version)):
+        raise ValueError("Target Runtime receipt scope mismatch")
+    runtime_id = match[1]
+    group = f"/aws/bedrock-agentcore/runtimes/{runtime_id}-DEFAULT"
+    if receipt.get("runtime_log_group", group) != group:
+        raise ValueError("Target log group receipt scope mismatch")
+
+    control = aws("bedrock-agentcore-control")
+    # Read the current version so a stale receipt for a historical version fails.
+    runtime = control.get_agent_runtime(agentRuntimeId=runtime_id)
+    expected = {
+        "agentRuntimeArn": arn,
+        "agentRuntimeId": runtime_id,
+        "agentRuntimeName": NAME,
+        "agentRuntimeVersion": version,
+    }
+    if any(runtime.get(key) != value for key, value in expected.items()):
+        raise ValueError("Target Runtime identity or version mismatch")
+    tags = control.list_tags_for_resource(resourceArn=arn)["tags"]
+    if not TAGS.items() <= tags.items():
+        raise ValueError("Target Runtime ownership mismatch")
+
+    group_arn = f"arn:aws:logs:{REGION}:{account}:log-group:{group}"
+    logs = aws("logs")
+    result = logs.describe_log_groups(logGroupIdentifiers=[group])
+    groups = result["logGroups"]
+    if result.get("nextToken") or len(groups) > 1:
+        raise ValueError("Target log group lookup was ambiguous")
+    if groups:
+        found = groups[0]
+        if (found.get("logGroupName") != group
+                or found.get("logGroupArn", group_arn) != group_arn
+                or found.get("arn", f"{group_arn}:*") != f"{group_arn}:*"
+                or {"logGroupArn", "arn"}.isdisjoint(found)):
+            raise ValueError("Target log group identity mismatch")
+        tags = logs.list_tags_for_resource(resourceArn=group_arn)["tags"]
+        if not TAGS.items() <= tags.items():
+            raise ValueError("Target log group ownership mismatch")
+    else:
+        if "runtime_log_group" in receipt:
+            raise ValueError("Recorded target log group is missing")
+        # A concurrent create must stop this attempt before any further writes.
+        logs.create_log_group(logGroupName=group, tags=TAGS)
+    return group
+
+
 def deploy(aws, account, receipt, archive):
+    if receipt.get("account") != account or receipt.get("region") != REGION:
+        raise ValueError("Private receipt scope differs from caller scope")
     artifact = archive.read_bytes()
     digest = hashlib.sha256(artifact).hexdigest()
     if len(artifact) > 64 * 1024 * 1024 or receipt.get("artifact_sha256", digest) != digest:
         raise ValueError("Target artifact exceeds expected size or does not match the recorded build")
+    runtime_fields = {"runtime_id", "runtime_arn", "version", "endpoint", "endpoint_arn", "runtime_log_group",
+                      "create_request"}
+    group = None
+    if not runtime_fields.isdisjoint(receipt):
+        group = prepare_runtime_log_group(aws, account, receipt)
+
     s3 = aws("s3")
     bucket = receipt.get("artifact_bucket")
     if not bucket:
@@ -110,7 +174,7 @@ def deploy(aws, account, receipt, archive):
 
     iam = aws("iam")
     artifact_arn = f"arn:aws:s3:::{bucket}/{KEY}"
-    if "runtime_id" not in receipt:
+    if group is None:
         role = configure_role(iam, account, artifact_arn)
         receipt_update(receipt, execution_role_arn=role)
         # This idempotency token remains stable for this artifact in this account.
@@ -141,14 +205,9 @@ def deploy(aws, account, receipt, archive):
                        version=response["agentRuntimeVersion"], create_request=response["ResponseMetadata"]["RequestId"],
                        endpoint="DEFAULT")
         event("Dedicated Runtime create accepted")
+        group = prepare_runtime_log_group(aws, account, receipt)
 
-    logs = aws("logs")
-    group = f"/aws/bedrock-agentcore/runtimes/{receipt['runtime_id']}-DEFAULT"
-    try:
-        logs.create_log_group(logGroupName=group, tags=TAGS)
-    except logs.exceptions.ResourceAlreadyExistsException:
-        pass
-    logs.put_retention_policy(logGroupName=group, retentionInDays=7)
+    aws("logs").put_retention_policy(logGroupName=group, retentionInDays=7)
     configure_role(iam, account, artifact_arn, group)
     receipt_update(receipt, runtime_log_group=group)
     event("Dedicated group scoped to Runtime role with seven-day retention")
