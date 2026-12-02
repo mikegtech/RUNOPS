@@ -1,0 +1,260 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Private S3 and CloudFront hosting for the public RUNOPS showcase.
+Parameters:
+  CertificateArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '(^$|^arn:aws:acm:us-east-1:[0-9]{12}:certificate/[a-f0-9-]+$)'
+    Description: Leave empty for the CloudFront bootstrap. Supply the issued certificate to attach the public domain.
+  GitHubOidcSubject:
+    Type: String
+    AllowedPattern: 'repo:mikegtech@[0-9]+/RUNOPS@[0-9]+:environment:showcase'
+    Description: Exact immutable repository and environment subject from GitHub.
+Conditions:
+  HasCertificate: !Not [!Equals [!Ref CertificateArn, '']]
+Resources:
+  SiteBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      VersioningConfiguration:
+        Status: Enabled
+      Tags:
+        - Key: Project
+          Value: RUNOPS
+        - Key: Environment
+          Value: showcase
+
+  SiteBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref SiteBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource: [!GetAtt SiteBucket.Arn, !Sub '${SiteBucket.Arn}/*']
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+          - Sid: CloudFrontReadPublishedObjects
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub '${SiteBucket.Arn}/live/*'
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}'
+          - Sid: RequireCreateOnlyForImmutableObjects
+            Effect: Deny
+            Principal: '*'
+            Action: s3:PutObject
+            Resource:
+              - !Sub '${SiteBucket.Arn}/live/assets/*'
+              - !Sub '${SiteBucket.Arn}/releases/*'
+              - !Sub '${SiteBucket.Arn}/verified/*'
+              - !Sub '${SiteBucket.Arn}/receipts/*'
+            Condition:
+              StringNotEquals:
+                s3:if-none-match: '*'
+
+  OriginAccess:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub '${AWS::StackName}-s3'
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  Cache:
+    Type: AWS::CloudFront::CachePolicy
+    Properties:
+      CachePolicyConfig:
+        Name: !Sub '${AWS::StackName}-origin-cache'
+        MinTTL: 0
+        DefaultTTL: 0
+        MaxTTL: 31536000
+        ParametersInCacheKeyAndForwardedToOrigin:
+          EnableAcceptEncodingBrotli: true
+          EnableAcceptEncodingGzip: true
+          CookiesConfig:
+            CookieBehavior: none
+          HeadersConfig:
+            HeaderBehavior: none
+          QueryStringsConfig:
+            QueryStringBehavior: none
+
+  Headers:
+    Type: AWS::CloudFront::ResponseHeadersPolicy
+    Properties:
+      ResponseHeadersPolicyConfig:
+        Name: !Sub '${AWS::StackName}-browser-headers'
+        SecurityHeadersConfig:
+          ContentSecurityPolicy:
+            ContentSecurityPolicy: >-
+              default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:;
+              font-src 'self'; connect-src 'self'; base-uri 'none'; object-src 'none';
+              form-action 'none'; frame-ancestors 'none'
+            Override: true
+          ContentTypeOptions:
+            Override: true
+          FrameOptions:
+            FrameOption: DENY
+            Override: true
+          ReferrerPolicy:
+            ReferrerPolicy: no-referrer
+            Override: true
+          StrictTransportSecurity:
+            AccessControlMaxAgeSec: 31536000
+            Override: true
+        CustomHeadersConfig:
+          Items:
+            - Header: Permissions-Policy
+              Value: 'camera=(), microphone=(), geolocation=()'
+              Override: true
+
+  RouteRequests:
+    Type: AWS::CloudFront::Function
+    Properties:
+      Name: !Sub '${AWS::StackName}-routes'
+      AutoPublish: true
+      FunctionConfig:
+        Comment: Resolve the public document routes and reject unknown paths.
+        Runtime: cloudfront-js-2.0
+      FunctionCode: |
+        function handler(event) {
+          var request = event.request;
+          if (request.uri === '/') {
+            request.uri = '/index.html';
+            return request;
+          }
+          if (request.uri === '/demo/incident' || request.uri === '/demo/incident/') {
+            request.uri = '/demo/incident/index.html';
+            return request;
+          }
+          if (request.uri === '/index.html' || request.uri === '/version.json' ||
+              /^\/assets\/[A-Za-z0-9._-]+$/.test(request.uri)) {
+            return request;
+          }
+          return {statusCode: 404, statusDescription: 'Not Found'};
+        }
+
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        IPV6Enabled: true
+        HttpVersion: http2and3
+        PriceClass: PriceClass_100
+        Aliases: !If [HasCertificate, [runops.mikegtech.com], !Ref 'AWS::NoValue']
+        ViewerCertificate: !If
+          - HasCertificate
+          - AcmCertificateArn: !Ref CertificateArn
+            SslSupportMethod: sni-only
+            MinimumProtocolVersion: TLSv1.2_2025
+          - CloudFrontDefaultCertificate: true
+        Origins:
+          - Id: showcase
+            DomainName: !GetAtt SiteBucket.RegionalDomainName
+            OriginPath: /live
+            OriginAccessControlId: !Ref OriginAccess
+            S3OriginConfig:
+              OriginAccessIdentity: ''
+        DefaultCacheBehavior:
+          TargetOriginId: showcase
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD]
+          CachedMethods: [GET, HEAD]
+          Compress: true
+          CachePolicyId: !Ref Cache
+          ResponseHeadersPolicyId: !Ref Headers
+          FunctionAssociations:
+            - EventType: viewer-request
+              FunctionARN: !GetAtt RouteRequests.FunctionARN
+        CustomErrorResponses:
+          - ErrorCode: 403
+            ResponseCode: 404
+            ResponsePagePath: /assets/not-found-v1.txt
+            ErrorCachingMinTTL: 0
+          - ErrorCode: 404
+            ErrorCachingMinTTL: 0
+      Tags:
+        - Key: Project
+          Value: RUNOPS
+        - Key: Environment
+          Value: showcase
+
+  GitHubOidc:
+    Type: AWS::IAM::OIDCProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+
+  DeploymentBoundary:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Description: Maximum permissions for routine RUNOPS showcase releases.
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: ReadWriteReleaseObjects
+            Effect: Allow
+            Action: [s3:GetObject, s3:PutObject]
+            Resource:
+              - !Sub '${SiteBucket.Arn}/live/index.html'
+              - !Sub '${SiteBucket.Arn}/live/demo/incident/index.html'
+              - !Sub '${SiteBucket.Arn}/live/version.json'
+              - !Sub '${SiteBucket.Arn}/live/assets/*'
+              - !Sub '${SiteBucket.Arn}/releases/*'
+              - !Sub '${SiteBucket.Arn}/verified/*'
+              - !Sub '${SiteBucket.Arn}/receipts/*'
+          - Sid: RefreshThisDistribution
+            Effect: Allow
+            Action: [cloudfront:CreateInvalidation, cloudfront:GetInvalidation]
+            Resource: !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}'
+
+  DeploymentRole:
+    Type: AWS::IAM::Role
+    Properties:
+      PermissionsBoundary: !Ref DeploymentBoundary
+      ManagedPolicyArns: [!Ref DeploymentBoundary]
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Ref GitHubOidc
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Ref GitHubOidcSubject
+
+Outputs:
+  BucketName:
+    Value: !Ref SiteBucket
+  DistributionId:
+    Value: !Ref Distribution
+  DistributionDomain:
+    Value: !GetAtt Distribution.DomainName
+  DeploymentRoleArn:
+    Value: !GetAtt DeploymentRole.Arn

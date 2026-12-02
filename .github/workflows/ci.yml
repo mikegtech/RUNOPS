@@ -62,3 +62,16 @@ jobs:
           if [[ -f infra/codex-metrics-writer-policy.json ]]; then
             python3 -m json.tool infra/codex-metrics-writer-policy.json > /dev/null
           fi
+      - name: Run infrastructure unit tests without AWS access
+        if: hashFiles('infra/test_*.py') != ''
+        env:
+          PYTHONPATH: infra
+        run: |
+          test_venv="$RUNNER_TEMP/infra-tests"
+          python3 -m venv "$test_venv"
+          "$test_venv/bin/python" -m pip install --disable-pip-version-check \
+            boto3==1.44.17 opentelemetry-proto==1.45.3
+          "$test_venv/bin/python" -m unittest discover -s infra -p 'test_*.py'
+      - name: Run showcase release tests without AWS access
+        if: hashFiles('infra/deployment/scripts/test_*.py') != ''
+        run: python3 -m unittest discover -s infra/deployment/scripts -p 'test_*.py'
