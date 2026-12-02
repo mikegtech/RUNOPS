@@ -18,6 +18,7 @@ interface ShellProps {
   location: ProductLocation
   recordName?: string
   screenContext?: Pick<HelpContext, 'record' | 'agent' | 'application'>
+  projectionKey?: string
   qualifications?: Qualification[]
   navigate(route: ProductLocation): void
   url(route: ProductLocation): string
@@ -37,7 +38,7 @@ interface ShellProps {
   notifications?: { name: string; description: string; location: ProductLocation }[]
 }
 
-type DialogModel = { title: string; content: ReactNode; path: string; focus?: ContextFocus; appearance?: 'account' }
+type DialogModel = { title: string; content: ReactNode; path: string; projectionKey?: string; focus?: ContextFocus; appearance?: 'account' }
 type DrawerFocus = { key: string; focus?: ContextFocus }
 
 function openNative(element: HTMLDialogElement | null) {
@@ -52,7 +53,7 @@ export function ProductShell(props: ShellProps) {
   const environment = props.environment ?? (mode === 'showcase' ? 'Production' : 'Operator workspace')
   const [localTheme, setLocalTheme] = useState<Theme>('light')
   const theme = props.theme ?? localTheme
-  const [dialog, setDialog] = useState<DialogModel>()
+  const [storedDialog, setDialog] = useState<DialogModel>()
   const [menuShown, setMenuShown] = useState(false)
   const [notificationRead, setNotificationRead] = useState(false)
   const [toast, setToast] = useState('')
@@ -86,8 +87,14 @@ export function ProductShell(props: ShellProps) {
   const setSubsection = (value?: Subsection) => setSubselection({ path, subsection: value })
   const screen: HelpContext = { mode, workspace, environment, location, recordName, ...props.screenContext,
     subsection, metric: location.section === 'observability' ? helpMetric : undefined }
-  const screenKey = threadKey(screen)
-  const overlayFocus = dialog?.path === path ? dialog.focus : undefined
+  const viewKey = (context: HelpContext) => JSON.stringify([threadKey(context), props.projectionKey])
+  const screenKey = viewKey(screen)
+  function currentDialog(candidate?: DialogModel) {
+    return candidate?.path === path && (!candidate.focus?.evidence || candidate.projectionKey === props.projectionKey)
+      ? candidate : undefined
+  }
+  const dialog = currentDialog(storedDialog)
+  const overlayFocus = dialog?.focus
   const helpMatches = helpFocus?.key === screenKey
   const helpContext = { ...screen, ...(helpMatches ? helpFocus.focus : undefined) }
   const helpSelection: HelpSelection = helpMatches ? savedHelpSelection : { tab: 'resources' }
@@ -130,12 +137,27 @@ export function ProductShell(props: ShellProps) {
 
   function showDialog(title: string, content: ReactNode, focus?: ContextFocus, appearance?: DialogModel['appearance']) {
     if (!dialogElement.current?.open && document.activeElement instanceof HTMLElement) dialogOpener.current = document.activeElement
-    setDialog({ title, content, path, focus, appearance })
+    setDialog({ title, content, path, projectionKey: props.projectionKey, focus, appearance })
   }
 
   useEffect(() => {
+    if (storedDialog && !dialog) {
+      closeDialog()
+      return
+    }
     if (dialog) openNative(dialogElement.current)
-  }, [dialog])
+  }, [storedDialog, dialog])
+
+  useEffect(() => {
+    if (!currentDialog(helpReturnDialog.current)) helpReturnDialog.current = undefined
+  }, [path, props.projectionKey])
+
+  useEffect(() => {
+    if (props.projectionKey === undefined) return
+    setHelpFocus(previous => previous && previous.key !== screenKey ? { key: screenKey } : previous)
+    setAssistantFocus(previous => previous && previous.key !== screenKey ? { key: screenKey } : previous)
+    if (!helpMatches) setHelpSelection({ tab: 'resources' })
+  }, [props.projectionKey])
 
   function closeAssistant(minimize = false) {
     drawerElement.current?.close()
@@ -165,7 +187,7 @@ export function ProductShell(props: ShellProps) {
     if (!resume) {
       helpOpener.current = dialogElement.current?.open ? dialogOpener.current : document.activeElement instanceof HTMLElement ? document.activeElement : null
       helpReturnDialog.current = overlayFocus && dialogElement.current?.open ? dialog : undefined
-      setHelpFocus({ key: threadKey(context), focus })
+      setHelpFocus({ key: viewKey(context), focus })
       setHelpSelection({ tab: options?.general ? 'general' : options?.knowledge ? 'knowledge' : 'resources', service: focus.integration })
     } else if (options?.knowledge) setHelpSelection({ ...helpSelection, tab: 'knowledge' })
     if (dialogElement.current?.open) closeDialog()
@@ -181,8 +203,9 @@ export function ProductShell(props: ShellProps) {
     helpElement.current?.close()
     setHelpStatus(minimize ? 'minimized' : 'closed')
     if (!restore) return
-    if (!minimize && helpMatches && helpReturnDialog.current?.path === path) {
-      setDialog(helpReturnDialog.current)
+    const returnDialog = currentDialog(helpReturnDialog.current)
+    if (!minimize && helpMatches && returnDialog) {
+      setDialog(returnDialog)
       helpReturnDialog.current = undefined
       return
     }
@@ -211,7 +234,7 @@ export function ProductShell(props: ShellProps) {
     if (stop.metric) setHelpMetric(stop.metric)
     if (routePath(stop.route) === path) {
       const next = stop.metric ? { ...screen, metric: stop.metric } : screen
-      setHelpFocus({ key: threadKey(next), focus: { integration: stop.integration } })
+      setHelpFocus({ key: viewKey(next), focus: { integration: stop.integration } })
       setHelpSelection({ tab: 'resources', service: stop.integration })
       return
     }
@@ -261,8 +284,6 @@ export function ProductShell(props: ShellProps) {
 
   useEffect(() => {
     setSubselection(previous => previous?.path === path ? previous : undefined)
-    if (dialog && dialog.path !== path) closeDialog()
-    if (helpReturnDialog.current?.path !== path) helpReturnDialog.current = undefined
     const stop = tourTarget.current
     if (stop && routePath(stop.route) === path) {
       tourTarget.current = undefined

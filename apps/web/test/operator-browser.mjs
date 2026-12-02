@@ -149,6 +149,7 @@ async function startFixture({ holdEmbed = false, mismatchedScope, notification, 
     page, send,
     hold, ...controls,
     signedOut() { session = { signedIn: false, preview: false } },
+    setWorkspace(workspace) { session = { ...session, workspace } },
   }
 }
 
@@ -208,6 +209,27 @@ try {
   await good.page.getByRole('heading', { name: 'Retained managed-agent evidence' }).waitFor()
   await good.page.getByText('openai.gpt-5.6-luna', { exact: true }).waitFor()
   assert.equal(await good.page.getByText('Fresh managed investigation', { exact: false }).count(), 0)
+
+  const registryEvidence = good.page.getByRole('button', { name: /Agent Registry.*Fictional fixture observation/ })
+  const evidenceDialog = good.page.getByRole('dialog', { name: 'Agent Registry', exact: true })
+  const help = good.page.getByRole('dialog', { name: 'Help & Resources', exact: true })
+  await registryEvidence.click()
+  await button(evidenceDialog, 'Help with this record').click()
+  await help.locator('.help-context').getByText(/Agent Registry/).waitFor()
+  good.setWorkspace(undefined) // Refresh revokes the workspace while retaining the authenticated scope.
+  await good.page.locator('main h1').getByText('Record unavailable', { exact: true }).waitFor()
+  await help.getByText('This record is unavailable in the current workspace.', { exact: true }).waitFor()
+  await button(help, 'Close Help').click()
+  assert.equal(await evidenceDialog.count(), 0)
+  assert.equal(await good.page.getByText('Fictional fixture observation.', { exact: true }).count(), 0)
+
+  good.setWorkspace({ fleet: [], investigation: normalized, stagedPrompt: staged })
+  await registryEvidence.click()
+  await evidenceDialog.waitFor()
+  good.setWorkspace({ fleet: [], investigation: { ...normalized, view: { ...normalized.view, evidence: [], recommendation: undefined } } })
+  await evidenceDialog.waitFor({ state: 'hidden' })
+  assert.equal(await good.page.getByText('Fictional fixture observation.', { exact: true }).count(), 0)
+  console.log('Verified same-session workspace and individual evidence withdrawal clear both Help and private overlays')
   await good.close()
   console.log('Verified registered-user SDK contract, fixed agent selection, gated prompt and retained evidence presentation')
 

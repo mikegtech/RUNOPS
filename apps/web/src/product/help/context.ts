@@ -168,6 +168,6 @@ export function resolveResources(context: HelpContext) {
 
 export function threadKey(context: HelpContext, integration?: IntegrationId) {
   return JSON.stringify([context.mode, context.workspace, context.environment, context.location.section,
-    context.location.record, context.agent?.id, context.agent?.provider, context.application, context.subsection, context.metric,
+    context.location.record, context.record?.kind, context.agent?.id, context.agent?.provider, context.application, context.subsection, context.metric,
     context.evidence?.id, context.evidence?.source, context.capability, integration ?? context.integration])
 }

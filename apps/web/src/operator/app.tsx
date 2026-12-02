@@ -150,7 +150,8 @@ export function OperatorApp() {
 
   const workspace = session?.signedIn ? session.workspace : undefined
   const scope = workspace?.localReadOnlyPreview ? 'Local read-only preview' : 'Private operations'
-  const recordName = location?.record && location.section === 'investigations' ? 'Investigation ' + location.record : undefined
+  const recordName = location?.record && location.section === 'investigations'
+    && workspace?.investigation?.view.investigationId === location.record ? 'Investigation ' + location.record : undefined
   const learningScope = session?.signedIn ? session.learningScope : undefined
   const qualifications: Qualification[] = quickReady && learningScope ? [quickContentObservation(quickReady)] : []
   const scoped = workspace?.investigation
@@ -162,6 +163,7 @@ export function OperatorApp() {
   const shell = <ProductShell key={learningScope ?? 'signed-out'} mode="operator" qualifications={qualifications}
     location={location ?? { section: 'overview' }} recordName={recordName} environment={scope}
     screenContext={operatorScreenContext(location, workspace)}
+    projectionKey={JSON.stringify(workspace ? [workspace.investigation, workspace.retainedInvestigation] : null)}
     navigate={target => { void navigate({ to: routePath(target) }) }} url={routePath}
     signOut={session?.signedIn ? signOut : undefined}
     assistant={props => <QuickAssistant {...props} workspace={workspace} available={Boolean(live)} busy={busy} onReady={onReady}
