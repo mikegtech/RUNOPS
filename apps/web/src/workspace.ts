@@ -17,14 +17,17 @@ export interface CodingAgentReceipt {
 
 export type FleetReceipt = WorkloadReceipt | CodingAgentReceipt
 
+export interface WorkspaceInvestigation {
+  view: Omit<InvestigationView, 'targetRef'>
+  source: 'retained_live_bma' | 'managed_bma' | 'unavailable'
+  observedAt: string | null
+  execution?: 'accepted' | 'collecting' | 'completed' | 'uncertain' | 'expired'
+}
+
 export interface WorkspaceView {
   fleet: FleetReceipt[]
   localReadOnlyPreview?: true
-  investigation?: {
-    view: Omit<InvestigationView, 'targetRef'>
-    source: 'retained_live_bma' | 'managed_bma' | 'unavailable'
-    observedAt: string | null
-    execution?: 'accepted' | 'collecting' | 'completed' | 'uncertain' | 'expired'
-  }
+  investigation?: WorkspaceInvestigation
+  retainedInvestigation?: WorkspaceInvestigation
   stagedPrompt?: { investigationId: string; question: string }
 }

@@ -13,7 +13,7 @@ RUNOPS_LOCAL_PREVIEW=1 pnpm --dir apps/web dev
 
 Open `http://localhost:3000` and choose **Open local preview**. Reserve a synthetic investigation and refresh to confirm it stays with the browser session. A fresh browser session starts with empty records. Quick Chat is disabled in this preview.
 
-Use `pnpm --dir apps/web build` and `pnpm --dir apps/web check` for the build and type checks. The build generates the typed route tree when routes change.
+Use `pnpm --dir apps/web build`, `pnpm --dir apps/web check`, and `pnpm --dir apps/web test` to verify the app. The build generates the typed route tree when routes change. The broker tests use local JWT keys, fake Supervisor and Context modules, and a temporary ledger. They require no AWS access.
 
 ## Registered Quick Chat session
 
@@ -57,26 +57,39 @@ Check the live Gateway's unauthenticated MCP response for **401** and a Bearer c
 
 The signed-in Quick owner can open **Connectors → Create for your team → Model Context Protocol (MCP)**, use the dedicated Gateway endpoint from the private receipt, choose **Public network** for resource and authorization, and select **Next → User authentication (OAuth)**. Capture the exact Redirect URL privately and stop before **Create and continue**. AWS documents tool discovery after the authentication step. If the wizard blocks navigation before displaying the callback, record the failing step so the team can resolve that dependency. [Quick MCP wizard](https://docs.aws.amazon.com/quick/latest/userguide/mcp-integration.html)
 
-Set `RUNOPS_WORKSPACE_FILE` to an owner-only JSON file with mode `0600`. The workspace is scoped to one staged case per approved Quick operator. The following values are supplied privately and remain server-side.
+Set `RUNOPS_WORKSPACE_FILE` to an owner-only JSON file with mode `0600`. The workspace binds one approved Quick operator to one staged case. The following values are supplied privately and remain server-side.
 
 | Field | Purpose |
 |---|---|
 | `ownerQuickUserArn` | Exact registered Quick user for the native operator session |
 | `ownerSubject` | Approved immutable Cognito subject for the OAuth-linked investigation view |
 | `localPreviewOwnerRef` | Optional opaque application-only reference for a retained case on the exact configured HTTP localhost origin. This mode requires the approved Quick user mapping, an absent `ownerSubject` and `oauth`, and `transportVerified=false` |
-| `case` | `key`, `investigationId`, `targetRef`, and ISO timestamp `startUntil` |
-| `caseReaderModule` | Absolute path to the trusted compiled Supervisor `case-adapter` module |
-| `caseReceiptFile` | Mode-`0600` retained Supervisor staging envelope for that owner and case |
+| `case` | `key`, `investigationId`, `targetRef`, and ISO timestamp `startUntil`. The app supplies the approved question. |
+| `caseReaderModule` | Optional absolute path to the trusted compiled Supervisor `case-adapter` module for retained display |
+| `caseReceiptFile` | Optional mode-`0600` retained Supervisor envelope for that owner and case |
 | `fleetFile` | Optional mode-`0600` owner-scoped receipt feed. Each receipt carries target reference, source, observed time, state, and sanitized summary |
-| `ledgerDirectory` | Absolute path to the private mode-`0700` acceptance ledger |
+| `ledgerDirectory` | Absolute path to the private mode-`0700` single-operation ledger on persistent local storage |
 | `oauth` | Exact `issuer`, `clientId`, `audience`, `scope`, `subject`, and `redirectUri` |
-| `transportVerified` | Set true after proving the dedicated transport preserves the authorized principal end to end |
+| `transportVerified` | Defaults to disabled. Set true only after verifying the dedicated transport carries the approved access token and preserves the principal end to end. |
+| `managed.supervisor` | Optional absolute path to the trusted Supervisor module exporting `createBmaInvestigationRunner` |
+| `managed.supervisorConfig` | Absolute path to the trusted Supervisor module exporting `loadBmaConfig` for the dedicated BMA runtime and read Gateway |
+| `managed.context` | Absolute path to the trusted Context module exporting `authorize`, `bind`, `verifyEvidence`, and `recordPrivateReceipt` |
 
 The application MCP route validates the bearer signature and claims independently. The targetless, MCP-only Gateway can provide OAuth discovery and anonymous denial while bindings are pending. AWS supports JWT passthrough for HTTP and AgentCore Runtime targets. A deployed MCP aggregation target needs a separately verified identity-preserving design. The application route requires the actual access token and ignores caller-supplied identity hints. [Gateway outbound authorization](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-building-adding-targets-authorization.html)
 
 For the existing MCP Gateway, a candidate is a REQUEST interceptor with `passRequestHeaders`. Verify the exact JWT bindings in the interceptor and return a denial before any target call on mismatch. Keep the bearer token in memory and omit it from logs and the target payload. Send only a short-lived server-authenticated proof bound to the owner, tool, and investigation to an IAM-isolated target. AWS documents that Lambda targets receive allowed headers in their invocation client context. Prove that caller-supplied identity headers, direct invocation, and mismatched or replayed proofs are denied before enabling this path. [MCP interceptor contract](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-interceptors-types.html) · [Gateway header propagation](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-headers.html)
 
-Start writes one atomic acceptance record for the staged case. Get reads that owner's matching acceptance and the retained Supervisor view. The approved Supervisor worker generates live BMA proof separately under the bound Context configuration. An unavailable or unverified proof yields an evidence gap in the workspace. A prior Fleet health probe is displayed with its observation time.
+### Fresh managed execution
+
+Keep `managed` unset and transport disabled until the operator, OAuth transport and dedicated Context integration are verified. The `/api/quick/mcp` tools require the bearer to match the configured owner and exact staged investigation. A start also requires a valid private activation and the Supervisor module's dedicated runtime configuration. The local preview and retained Supervisor receipts have display access only. The Fleet view shows prior observations with their receipt times.
+
+The Supervisor configuration reads `RUNOPS_BMA_RUNTIME_ARN`, `RUNOPS_TEST_RUNTIME_ARN`, `RUNOPS_BMA_SESSION_ROLE_ARN`, `RUNOPS_READ_GATEWAY_ARN`, and `RUNOPS_SUPERVISOR_TARGET_REF` from the process environment. Configure exact discovered read tool names through `RUNOPS_REGISTRY_TOOL`, `RUNOPS_CLOUDWATCH_TOOL`, and `RUNOPS_KNOWLEDGE_TOOL`. Supply the values privately after verifying the dedicated runtime, session role and Gateway.
+
+The trusted Context `authorize(request)` supplies the exact `ownerSubject`, `caseKey`, `investigationId`, and `targetRef` along with `operatorRef`, `gatewayId`, `targetId`, `targetName`, `startsAtMs`, and `expiresAtMs`. The active window is at most ten minutes and RUNOPS caps it at `case.startUntil`. The worker checks the same authorization before opening a fresh Supervisor session. Its `bind` hook receives the fresh `sessionId` and `acceptedExpiresAtMs`. It must return the exact private session and Context identity, matching investigation and target, a short-lived `single-investigation-lab` lease, and a `close()` hook. RUNOPS checks the lease and the accepted authorization again before the Supervisor can send the turn. The Context integration verifies individual evidence against its ledger and records provider receipts privately.
+
+Run the lab in a persistent Node process with one configured ledger directory per staged operation. Start saves acceptance before scheduling the worker and returns the accepted investigation ID. An exclusive durable claim precedes the provider call. Repeating an authenticated start can resume unclaimed work after a restart while the same authorization is active. After a claim, the app preserves an unconfirmed result as uncertain and leaves the claim in place for private reconciliation. The workspace also reports an unreadable managed ledger as uncertain and displays applicable historical evidence under its retained label. Get only reads the accepted owner's status and verified result. Keep the ledger through restart and reconciliation. The app and Quick receive sanitized evidence and RUNOPS recommendation summaries.
+
+Offline verification covers the broker and its adapter contract. Native Quick OAuth, an owner-scoped tool call, the alternate-owner denial, and the embedded app call remain to be qualified.
 
 ### Native tool calls
 

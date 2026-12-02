@@ -9,7 +9,7 @@ import {
   type SessionView,
 } from '../experience'
 
-import type { WorkspaceView } from '../workspace'
+import type { WorkspaceInvestigation, WorkspaceView } from '../workspace'
 
 export const Route = createFileRoute('/')({ component: Experience })
 
@@ -280,7 +280,7 @@ function Workspace({ preview, initialRecords, sessionBusy, workspace }: {
             <p>Conversation history stays in Amazon Quick.</p>
             <div className="panel-links">
               <a href="https://quicksight.aws.amazon.com/" target="_blank" rel="noopener noreferrer">Open AWS Quick sign-in</a>
-              {currentInvestigation?.source === 'retained_live_bma' && (
+              {(currentInvestigation?.source === 'retained_live_bma' || workspace?.retainedInvestigation) && (
                 <a href="#retained-managed-agent-evidence">View retained managed-agent evidence</a>
               )}
             </div>
@@ -332,32 +332,11 @@ function Workspace({ preview, initialRecords, sessionBusy, workspace }: {
                 </li>
               ))}
             </ul>
-          ) : currentInvestigation ? (
-            <div className="investigation-detail" id="retained-managed-agent-evidence" tabIndex={-1}>
-              <span className="tag">{currentInvestigation.view.status.replaceAll('_', ' ')}</span>
-              <code>{currentInvestigation.view.investigationId}</code>
-              {currentInvestigation.observedAt && (
-                <p>{currentInvestigation.source === 'managed_bma' ? 'Managed BMA investigation' : 'Retained live BMA receipt'} · {formatTime(currentInvestigation.observedAt)}</p>
-              )}
-              {currentInvestigation.execution === 'accepted' && <p>The managed investigation is queued.</p>}
-              {currentInvestigation.execution === 'collecting' && <p>The managed agent is collecting evidence.</p>}
-              {currentInvestigation.execution === 'uncertain' && <p>The managed investigation outcome is uncertain. RUNOPS will keep this case blocked from retry.</p>}
-              {currentInvestigation.execution === 'expired' && <p>The investigation expired before the managed run started.</p>}
-              {currentInvestigation.source === 'unavailable' && !currentInvestigation.execution && <p>Verified investigation evidence is unavailable.</p>}
-              {currentInvestigation.view.recommendation?.explanationOrigin === 'runops_normalized' && <span className="tag">RUNOPS recommendation summary</span>}
-              {currentInvestigation.view.recommendation && <p>{currentInvestigation.view.recommendation.explanation}</p>}
-              <ul className="records">
-                {currentInvestigation.view.evidence.map((evidence) => (
-                  <li key={evidence.evidenceId}>
-                    <strong>{sourceLabels[evidence.source]}</strong>
-                    <p>{evidence.summary}</p>
-                    <time dateTime={evidence.observedAt}>{formatTime(evidence.observedAt)}</time>
-                    <code>{evidence.evidenceId}</code>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : <p className="empty records-empty">No scoped investigation receipt is available.</p>}
+          ) : currentInvestigation ? <InvestigationDetail investigation={currentInvestigation} />
+            : <p className="empty records-empty">No scoped investigation receipt is available.</p>}
+          {!preview && workspace?.retainedInvestigation && (
+            <InvestigationDetail investigation={workspace.retainedInvestigation} historical />
+          )}
         </section>
       </div>
       {screen === 'Fleet' && (
@@ -389,6 +368,36 @@ function Workspace({ preview, initialRecords, sessionBusy, workspace }: {
         </section>
       )}
     </>
+  )
+}
+
+function InvestigationDetail({ investigation, historical }: { investigation: WorkspaceInvestigation; historical?: true }) {
+  const { source, view, execution, observedAt } = investigation
+  const retained = source === 'retained_live_bma'
+  return (
+    <div className="investigation-detail" id={retained ? 'retained-managed-agent-evidence' : undefined} tabIndex={retained ? -1 : undefined}>
+      {historical && <h3>Retained evidence</h3>}
+      <span className="tag">{view.status.replaceAll('_', ' ')}</span>
+      <code>{view.investigationId}</code>
+      {observedAt && (<p>{retained ? 'Retained live BMA receipt' : 'Managed BMA investigation'} · {formatTime(observedAt)}</p>)}
+      {execution === 'accepted' && <p>The managed investigation is queued.</p>}
+      {execution === 'collecting' && <p>The managed agent is collecting evidence.</p>}
+      {execution === 'uncertain' && <p>The managed investigation outcome is uncertain. RUNOPS will keep this case blocked from retry.</p>}
+      {execution === 'expired' && <p>The investigation expired before the managed run started.</p>}
+      {source === 'unavailable' && !execution && <p>Verified investigation evidence is unavailable.</p>}
+      {view.recommendation?.explanationOrigin === 'runops_normalized' && <span className="tag">RUNOPS recommendation summary</span>}
+      {view.recommendation && <p>{view.recommendation.explanation}</p>}
+      <ul className="records">
+        {view.evidence.map((evidence) => (
+          <li key={evidence.evidenceId}>
+            <strong>{sourceLabels[evidence.source]}</strong>
+            <p>{evidence.summary}</p>
+            <time dateTime={evidence.observedAt}>{formatTime(evidence.observedAt)}</time>
+            <code>{evidence.evidenceId}</code>
+          </li>
+        ))}
+      </ul>
+    </div>
   )
 }
 

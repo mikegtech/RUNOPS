@@ -270,12 +270,13 @@ export async function operatorWorkspace(ownerQuickUserArn: string, requestOrigin
   if (config.localReadOnlyPreview && requestOrigin !== config.localReadOnlyPreview.origin) return
   const broker = await managedBroker(config, config.ownerSubject, true)
   const [fleet, progress, retained] = await Promise.all([
-    readFleet(config), broker?.read().catch(() => undefined), readCase(config),
+    readFleet(config), broker?.read().catch((): ManagedProgress => ({ execution: 'uncertain' })), readCase(config),
   ])
   return {
     fleet,
     localReadOnlyPreview: config.localReadOnlyPreview ? true : undefined,
-    investigation: managedProjection(progress, config.boundCase) ?? retained,
+    investigation: progress ? managedProjection(progress, config.boundCase) : retained,
+    retainedInvestigation: progress && retained?.source === 'retained_live_bma' ? retained : undefined,
     stagedPrompt: await broker?.ready().catch(() => false)
       ? { investigationId: config.boundCase.investigationId, question: approvedQuestion } : undefined,
   }

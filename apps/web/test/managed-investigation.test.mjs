@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate, setTimeout } from 'node:timers/promises'
@@ -250,6 +250,30 @@ test('a grant extended after the worker claim cannot open a Supervisor session',
   await waitFor(async () => (await readBoundInvestigation(config, owner))?.execution === 'uncertain')
   assert.equal(calls.length, 0)
   assert.equal(events.length, 0)
+})
+
+test('an unreadable managed outcome cannot be replaced by a retained receipt', async t => {
+  const { directory, writeConfiguration } = await configure(t)
+  const caseReceiptFile = join(directory, 'retained.json')
+  await writeFile(caseReceiptFile, JSON.stringify(request), { mode: 0o600 })
+  await writeConfiguration({
+    caseReceiptFile, caseReaderModule: fileURLToPath(new URL('./fixtures/retained-case.mjs', import.meta.url)),
+  })
+  assert.equal((await operatorWorkspace(ownerQuickUserArn)).investigation.source, 'retained_live_bma')
+  const config = await loadWorkspace()
+  assert.equal((await startBoundInvestigation(config, owner)).execution, 'accepted')
+  await waitFor(async () => (await readBoundInvestigation(config, owner))?.execution === 'completed')
+  await chmod(join(directory, 'managed-outcome.json'), 0o644)
+  const workspace = await operatorWorkspace(ownerQuickUserArn)
+  assert.equal(workspace.investigation.source, 'unavailable')
+  assert.equal(workspace.investigation.execution, 'uncertain')
+  assert.deepEqual(workspace.investigation.view.evidence, [])
+  assert.equal(workspace.retainedInvestigation.source, 'retained_live_bma')
+  assert.equal(workspace.retainedInvestigation.execution, undefined)
+  assert.equal(workspace.stagedPrompt, undefined)
+  await assert.rejects(readBoundInvestigation(config, owner))
+  assert.deepEqual(calls.splice(0).map(item => item.event), ['open', 'turn'])
+  events.splice(0)
 })
 
 test('disabled transport or missing managed configuration cannot promote retained evidence into a start', async t => {
