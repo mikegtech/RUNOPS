@@ -119,6 +119,7 @@ test('retains a scoped observation and allowlisted provider correlation only in 
   if (result.status !== 'observed') return;
   deepStrictEqual(entries, [{
     evidenceId: result.evidence.evidenceId, tool: 'runops_inspect_registry',
+    source: result.evidence.source, summary: result.evidence.summary,
     observedAt: result.evidence.observedAt, investigationId: lease.investigationId,
     targetRef: lease.targetRef, operatorRef: lease.operatorRef, privateSessionRef: lease.privateSessionRef,
     gatewayRequestId: 'fixture-gateway-req',

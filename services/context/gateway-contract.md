@@ -39,6 +39,21 @@ For staging, exchange the following through ignored handoffs with owner-only dir
 
 The [preflight report](preflight.md) records which tools completed a live read. Deployment binds the approved source clients to the exact Lambda target and writes observed results to the dedicated private evidence stream.
 
+## Managed broker adapter
+
+The server-side [hook factory](managed.ts) checks one operator-approved activation for the exact owner, case, investigation, target, and staged question. A trusted module can export its four hooks by name for the existing broker loader. Keep the module and its backend configuration server-side under the owner-only provisioning handoff.
+
+| Hook | Required confirmation |
+| --- | --- |
+| `authorize(request)` | Read the current trusted activation. Its exact operator, Gateway, target, and active window must match the staged request. |
+| `recordPrivateReceipt(request, receipt)` | Store one fresh session receipt and its completed turn privately using compare-and-write. A repeat read of the same turn may omit a recorded completion event. Preserve the original event and reject conflicting receipts. |
+| `bind(scope)` | Match the fresh session to the stored receipt. Install one exact lease capped by the broker admission expiry and verify effective deployment read-back. On an ambiguous install or mismatch, retire only that binding and verify it is unbound. |
+| `verifyEvidence(scope, evidence)` | Query the private Context ledger independently. Require one row from the active operator/session and compare evidence ID, source, observation time, summary, and revision. The observation time must fall within the lease. |
+
+The backend must atomically claim the one slot and reserve the session once. `readAdmittedState` must return a detached, coherent snapshot of the current activation, receipt, and effective Gateway binding. Read-back must be serialized against activation revocation, receipt updates, and lease teardown. The adapter pins the admitted grant and lease, checks the snapshot at handoff, and rechecks it after an independent evidence lookup. Closure invalidates local admission before waiting for the backend to drain the exact binding and verify that the read path is unbound. A closure failure leaves the broker result uncertain. The earlier private ledgers may lack the full evidence fields and cannot qualify these managed hooks.
+
+The proposed Quick ingress preserves the MCP Gateway. The request interceptor validates the Cognito access token and issues a short-lived signed proof scoped to the exact owner, tool, staged case, investigation, and target. The broker ingress requires the dedicated Gateway's IAM role, validates the proof against the intended route and request, and consumes its nonce atomically. The deployed worker must remain able to run after the start endpoint returns and preserve the ledger across restart. The static showcase and the loopback operator process do not provide this ingress. Activation requires separate proof of transport, hosting, and the trusted backend.
+
 ## Evidence and correlation
 
 The [TypeScript contract](contract.ts) defines the tool responses. A successful read returns `status: "observed"`, `investigationId`, `targetRef`, one shared `EvidenceRef`, and the sanitized, source-specific `observation`. An authorized but unavailable result returns `status: "unavailable"`, the same two scope fields, and a fixed reason code. It has no evidence ID.
