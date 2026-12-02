@@ -1,0 +1,189 @@
+name: Deploy RUNOPS showcase
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/**'
+      - 'packages/**'
+      - 'infra/deployment/**'
+      - 'docs/deployment/**'
+      - '.github/workflows/deploy-showcase.yml'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - '.npmrc'
+      - '.node-version'
+      - '.nvmrc'
+      - 'tsconfig*.json'
+      - 'vite.config.*'
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        description: Publish protected main or restore a verified digest
+        default: publish
+        options: [publish, rollback]
+      rollback_digest:
+        type: string
+        description: SHA-256 of the verified archive to restore
+      rollback_reason:
+        type: string
+        description: Reason for the owner-approved restoration
+
+concurrency:
+  group: runops-showcase-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
+env:
+  AWS_DEFAULT_REGION: us-east-1
+  AWS_EC2_METADATA_DISABLED: 'true'
+  AWS_PAGER: ''
+  PUBLIC_URL: ${{ vars.SHOWCASE_URL || 'https://runops.mikegtech.com' }}
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main' && inputs.mode != 'rollback'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          version: 10.17.1
+          run_install: false
+          package_json_file: infra/deployment/package.json
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.23.0'
+      - name: Install pinned verification dependencies
+        run: |
+          pnpm --dir infra/deployment install --frozen-lockfile
+          pnpm --dir infra/deployment exec playwright install --with-deps chromium
+      - name: Test artifact validation and release ordering
+        run: python3 -m unittest discover -s infra/deployment/scripts
+      - name: Build and validate public artifact
+        run: python3 infra/deployment/scripts/artifact.py "$RUNNER_TEMP/showcase" "$GITHUB_SHA"
+      - name: Qualify the generated site before AWS authentication
+        run: node infra/deployment/scripts/verify-browser.mjs local "$RUNNER_TEMP/showcase/site" "$RUNNER_TEMP/local-screenshots"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: showcase-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/showcase/showcase.tar.gz
+            ${{ runner.temp }}/showcase/sha256.txt
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 14
+
+  authorize-rollback:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.mode == 'rollback'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    environment: showcase-rollback
+    steps:
+      - name: Confirm the requested restoration
+        env:
+          ROLLBACK_DIGEST: ${{ inputs.rollback_digest }}
+          ROLLBACK_REASON: ${{ inputs.rollback_reason }}
+        run: |
+          [[ "$ROLLBACK_DIGEST" =~ ^[a-f0-9]{64}$ ]]
+          [[ "${ROLLBACK_REASON//[[:space:]]/}" != "" ]]
+          printf 'Owner approved the restoration of %s\n' "$ROLLBACK_DIGEST" >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    needs: [build, authorize-rollback]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      (needs.build.result == 'success' || needs.authorize-rollback.result == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    environment:
+      name: showcase
+      url: ${{ vars.SHOWCASE_URL || 'https://runops.mikegtech.com' }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        if: needs.build.result == 'success'
+        with:
+          name: showcase-${{ github.run_id }}
+          path: ${{ runner.temp }}/showcase
+      - name: Verify GitHub issued the expected deployment token claims
+        run: python3 infra/deployment/scripts/check-oidc.py
+      - uses: aws-actions/configure-aws-credentials@ec61189d14ec14c8efccab744f656cffd0e33f37 # v6.1.0
+        with:
+          aws-region: us-east-1
+          role-to-assume: ${{ secrets.SHOWCASE_DEPLOY_ROLE }}
+          role-session-name: Runops-${{ github.run_id }}-${{ github.run_attempt }}
+          role-duration-seconds: 1800
+          mask-aws-account-id: true
+          unset-current-credentials: true
+      - name: Publish the validated release
+        env:
+          MODE: ${{ inputs.mode || 'publish' }}
+          ROLLBACK_DIGEST: ${{ inputs.rollback_digest }}
+          SHOWCASE_BUCKET: ${{ secrets.SHOWCASE_BUCKET }}
+          SHOWCASE_DISTRIBUTION: ${{ secrets.SHOWCASE_DISTRIBUTION }}
+        run: |
+          archive="$RUNNER_TEMP/showcase/showcase.tar.gz"
+          if [[ "$MODE" == rollback ]]; then
+            mkdir -p "$RUNNER_TEMP/showcase"
+            digest="$ROLLBACK_DIGEST"
+          else
+            digest="$(cat "$RUNNER_TEMP/showcase/sha256.txt")"
+          fi
+          python3 infra/deployment/scripts/publish.py "$MODE" "$archive" "$digest" \
+            "$RUNNER_TEMP/release-evidence.json" --url "$PUBLIC_URL"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: release-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-evidence.json
+          if-no-files-found: ignore
+          retention-days: 90
+
+  verify-public:
+    needs: deploy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          version: 10.17.1
+          run_install: false
+          package_json_file: infra/deployment/package.json
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.23.0'
+      - name: Run unauthenticated browser qualification
+        run: |
+          pnpm --dir infra/deployment install --frozen-lockfile
+          pnpm --dir infra/deployment exec playwright install --with-deps chromium
+          node infra/deployment/scripts/verify-browser.mjs public "$PUBLIC_URL" "$RUNNER_TEMP/public-screenshots"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: public-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/public-screenshots
+          if-no-files-found: error
+          retention-days: 90
