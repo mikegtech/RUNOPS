@@ -41,6 +41,7 @@ export interface StoredApproval {
   expiresAt: number;
   claimedAt: number | null;
   actionStatus: ActionStatus | null;
+  dispatchAttributed: boolean;
   workloadState: WorkloadState;
 }
 
@@ -50,7 +51,7 @@ export interface GovernanceEvidence {
   providerRequestId?: string;
 }
 
-export type UnclaimedApproval = Omit<StoredApproval, 'claimedAt' | 'actionStatus' | 'workloadState'>;
+export type UnclaimedApproval = Omit<StoredApproval, 'claimedAt' | 'actionStatus' | 'dispatchAttributed' | 'workloadState'>;
 
 type StoreResult<T> = T | Promise<T>;
 
@@ -73,20 +74,31 @@ export interface ApprovalStore {
   receipt(approvalId: string): StoreResult<ActionReceipt>;
 }
 
+export function openPrivateDatabase(path: string): DatabaseSync {
+  if (!path || path === ':memory:' || path.startsWith('file:')) {
+    throw new Error('Configure a persistent local ledger file.');
+  }
+  const file = openSync(path, constants.O_CREAT | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
+  try {
+    const metadata = fstatSync(file);
+    if (!metadata.isFile() || (metadata.mode & 0o077) !== 0) {
+      throw new Error('Use an owner-only file for the private approval ledger.');
+    }
+  } finally {
+    closeSync(file);
+  }
+  return new DatabaseSync(path, { timeout: 5_000, enableForeignKeyConstraints: true });
+}
+
+const linkedDispatchReceipt = `SELECT 1 FROM evidence
+  WHERE evidence.approvalId = approvals.approvalId AND source = 'registry-dispatch'
+    AND result = 'accepted' AND providerRequestId IS NOT NULL AND providerRequestId <> ''`;
+
 export class ApprovalLedger implements ApprovalStore {
   readonly #db: DatabaseSync;
 
   constructor(path: string) {
-    const file = openSync(path, constants.O_CREAT | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
-    try {
-      const metadata = fstatSync(file);
-      if (!metadata.isFile() || (metadata.mode & 0o077) !== 0) {
-        throw new Error('Use an owner-only file for the private approval ledger.');
-      }
-    } finally {
-      closeSync(file);
-    }
-    this.#db = new DatabaseSync(path, { timeout: 5_000, enableForeignKeyConstraints: true });
+    this.#db = openPrivateDatabase(path);
     this.#db.exec(`
       PRAGMA synchronous = FULL;
       CREATE TABLE IF NOT EXISTS approvals (
@@ -112,6 +124,9 @@ export class ApprovalLedger implements ApprovalStore {
         result TEXT NOT NULL,
         providerRequestId TEXT
       );
+      CREATE INDEX IF NOT EXISTS evidence_by_approval ON evidence (approvalId, source);
+      UPDATE approvals SET actionStatus = 'submitted'
+      WHERE actionStatus = 'verified' AND NOT EXISTS (${linkedDispatchReceipt});
     `);
   }
 
@@ -120,8 +135,12 @@ export class ApprovalLedger implements ApprovalStore {
   }
 
   get(approvalId: string): StoredApproval | undefined {
-    return this.#db.prepare('SELECT * FROM approvals WHERE approvalId = ?')
-      .get(approvalId) as StoredApproval | undefined;
+    const row = this.#db.prepare(`
+      SELECT approvals.*, EXISTS (${linkedDispatchReceipt}) AS dispatchAttributed
+      FROM approvals WHERE approvalId = ?
+    `).get(approvalId);
+    if (!row) return undefined;
+    return { ...row, dispatchAttributed: row.dispatchAttributed === 1 } as unknown as StoredApproval;
   }
 
   issue(approval: UnclaimedApproval) {

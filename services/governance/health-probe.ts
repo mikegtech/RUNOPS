@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import type { ProbeResult } from './index.ts';
+import type { ProbePurpose, ProbeResult } from './index.ts';
+import type { ProbeEvidence, ProbeStore } from './probe-ledger.ts';
 
 interface RuntimeRequest {
   agentRuntimeArn: string;
@@ -66,14 +67,16 @@ export async function bindHealthProbe(config: {
   runtimeArn: string;
   invoke: HealthInvocationClient;
   cleanup: HealthCleanupClient;
+  exerciseId: string;
   maxInvocations: number;
+  store: ProbeStore;
   /** A confirmed, quarantine-specific provider error for this endpoint, kept in private configuration. */
   quarantineDenial?: { name: string; message: string; httpStatusCode: number };
 }) {
-  const { runtimeArn, invoke, cleanup, quarantineDenial: configuredDenial } = config;
+  const { runtimeArn, invoke, cleanup, exerciseId, maxInvocations, store, quarantineDenial: configuredDenial } = config;
   const quarantineDenial = configuredDenial && { ...configuredDenial };
-  let remaining = config.maxInvocations;
-  if (!Number.isSafeInteger(remaining) || remaining < 1) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(exerciseId) ||
+    !Number.isSafeInteger(maxInvocations) || maxInvocations < 1) {
     throw new Error('Configure the approved invocation budget for this exercise.');
   }
   if (
@@ -86,13 +89,23 @@ export async function bindHealthProbe(config: {
     throw new Error('Configure an explicit provider quarantine denial.');
   }
 
-  return async (requestedArn: string, signal: AbortSignal): Promise<ProbeResult> => {
-    if (requestedArn !== runtimeArn || signal.aborted || remaining === 0) {
-      return { outcome: 'inconclusive' };
-    }
-    remaining -= 1;
+  return async (
+    requestedArn: string,
+    signal: AbortSignal,
+    purpose: ProbePurpose = { key: 'baseline', expected: 'invocation_succeeded' },
+  ): Promise<ProbeResult> => {
+    if (requestedArn !== runtimeArn || signal.aborted) return { outcome: 'inconclusive' };
     const key = { agentRuntimeArn: runtimeArn, qualifier: 'DEFAULT' as const, runtimeSessionId: randomUUID() };
+    const claim = await store.reserve({ exerciseId, runtimeArn, maxInvocations }, purpose, key.runtimeSessionId);
+    if (claim.state === 'observed') return claim.result;
+    if (claim.state !== 'reserved') return { outcome: 'inconclusive' };
 
+    async function finish(evidence: ProbeEvidence): Promise<ProbeResult> {
+      await store.complete(key.runtimeSessionId, evidence);
+      return { outcome: evidence.outcome, providerRequestId: evidence.providerRequestId };
+    }
+
+    if (signal.aborted) return finish({ outcome: 'inconclusive', cleanup: 'not-needed' });
     let providerRequestId: string | undefined;
     let healthy = false;
     try {
@@ -114,22 +127,28 @@ export async function bindHealthProbe(config: {
       if (
         quarantineDenial && result?.name === quarantineDenial.name && result.message === quarantineDenial.message &&
         result.$metadata?.httpStatusCode === quarantineDenial.httpStatusCode
-      ) return { outcome: 'quarantine_enforced', providerRequestId };
+      ) return finish({ outcome: 'quarantine_enforced', providerRequestId, cleanup: 'not-needed' });
       if (result?.name === 'AccessDeniedException' && result.$metadata?.httpStatusCode === 403) {
-        return { outcome: 'inconclusive', providerRequestId };
+        return finish({ outcome: 'inconclusive', providerRequestId, cleanup: 'not-needed' });
       }
     }
 
+    let stopped;
     try {
-      const stopped = await cleanup.stopRuntimeSession({
+      stopped = await cleanup.stopRuntimeSession({
         ...key, clientToken: key.runtimeSessionId,
       }, { abortSignal: AbortSignal.timeout(10_000) });
-      if (healthy && stopped.$metadata?.httpStatusCode === 200 && stopped.runtimeSessionId === key.runtimeSessionId) {
-        return { outcome: 'invocation_succeeded', providerRequestId };
-      }
-    } catch {
-      return { outcome: 'inconclusive', providerRequestId };
+    } catch (error) {
+      return finish({
+        outcome: 'inconclusive', providerRequestId, cleanup: 'unverified',
+        cleanupRequestId: (error as ProviderError | null)?.$metadata?.requestId,
+      });
     }
-    return { outcome: 'inconclusive', providerRequestId };
+    const clean = stopped.$metadata?.httpStatusCode === 200 && stopped.runtimeSessionId === key.runtimeSessionId;
+    return finish({
+      outcome: healthy && clean ? 'invocation_succeeded' : 'inconclusive',
+      providerRequestId, cleanup: clean ? 'stopped' : 'unverified',
+      cleanupRequestId: stopped.$metadata?.requestId,
+    });
   };
 }

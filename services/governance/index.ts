@@ -5,7 +5,7 @@ import { bindRegistry, type DedicatedTarget, type RegistryReader, type RegistryW
 
 export { GovernanceDenied, type ApprovalStore, type DenialCode } from './ledger.ts';
 
-const policyRevision = 'runops-governance-v1';
+const policyRevision = 'runops-governance-v2';
 const approvalLifetimeMs = 5 * 60 * 1000;
 const opaqueRef = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const approvalRef = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -21,6 +21,11 @@ export interface NativeOperator {
   readonly subject: string;
 }
 
+export interface ProbePurpose {
+  key: string;
+  expected: 'quarantine_enforced' | 'invocation_succeeded';
+}
+
 export interface ProbeResult {
   outcome: 'quarantine_enforced' | 'invocation_succeeded' | 'inconclusive';
   providerRequestId?: string;
@@ -33,7 +38,7 @@ type GovernanceOptions = {
   /** Resolve the permitted human and investigation binding from native server records. */
   ownsInvestigation(subject: string, investigationId: string, targetRef: string): Promise<boolean>;
   /** Calls the fixed test Runtime using a separate, invocation-only identity. */
-  probe(runtimeArn: string, signal: AbortSignal): Promise<ProbeResult>;
+  probe(runtimeArn: string, signal: AbortSignal, purpose: ProbePurpose): Promise<ProbeResult>;
   now?: () => number;
 } & (
   | { ledgerPath: string; store?: never }
@@ -203,9 +208,13 @@ export async function createGovernance(options: GovernanceOptions) {
       await authorize(subject, plan);
       const id = approval.approvalId;
       const expiresAt = await ledger.claim(id, generation, now);
-      if (now() >= expiresAt) {
+      // A managed-store claim can complete after the native session or ownership was revoked.
+      try {
+        await authorize(subject, plan);
+        if (now() >= expiresAt) throw new GovernanceDenied('approval-expired');
+      } catch (error) {
         await ledger.record(id, 'dispatching', 'failed', 'unknown', now(), []);
-        throw new GovernanceDenied('approval-expired');
+        throw error;
       }
 
       const result = await registry.dispatch(plan.operation, plan.reason);
@@ -230,16 +239,20 @@ export async function createGovernance(options: GovernanceOptions) {
       if (observed?.eligible && observed.state === action.after) {
         await authorize(subject, approval);
         try {
-          probeResult = await probe(target.runtimeArn, AbortSignal.timeout(10_000));
+          probeResult = await probe(target.runtimeArn, AbortSignal.timeout(10_000), { key: id, expected: action.effect });
         } catch {
           probeResult = { outcome: 'inconclusive' };
         }
       }
       if (observed?.eligible && observed.state === action.after && probeResult.outcome === action.effect) {
-        await ledger.record(id, 'submitted', 'verified', action.after, now(), [
-          { source: 'registry-read-back', result: observed.state, providerRequestId: observed.providerRequestId },
-          { source: 'runtime-probe', result: probeResult.outcome, providerRequestId: probeResult.providerRequestId },
-        ]);
+        // A matching state alone cannot attribute a timed-out or unlinked request.
+        if (approval.dispatchAttributed || approval.workloadState !== action.after) {
+          const status = approval.dispatchAttributed ? 'verified' : 'submitted';
+          await ledger.record(id, 'submitted', status, action.after, now(), [
+            { source: 'registry-read-back', result: observed.state, providerRequestId: observed.providerRequestId },
+            { source: 'runtime-probe', result: probeResult.outcome, providerRequestId: probeResult.providerRequestId },
+          ]);
+        }
       } else {
         const state = observed?.eligible && observed.state === action.pending ? action.pending : 'unknown';
         if (state !== approval.workloadState) {

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { createGovernance, GovernanceDenied, type ApprovalStore, type DenialCode, type NativeOperator } from '../../services/governance/index.ts';
 import { ApprovalLedger } from '../../services/governance/ledger.ts';
@@ -50,7 +51,7 @@ async function fixture(t: TestContext) {
   let recordVersion = '1';
   let quarantineStatus: string | undefined;
   let probeResult: 'quarantine_enforced' | 'invocation_succeeded' | 'inconclusive' = 'inconclusive';
-  let outcome: 'timeout' | 'accepted' | 'rejected' = 'accepted';
+  let outcome: 'timeout' | 'accepted' | 'acceptedWithoutReceipt' | 'rejected' = 'accepted';
   let beforeRead: (() => void) | undefined;
 
   const calls: {
@@ -85,7 +86,7 @@ async function fixture(t: TestContext) {
         name: 'ConflictException', $metadata: { httpStatusCode: 409 },
       });
     }
-    return { $metadata: { httpStatusCode: 202, requestId: 'synthetic-private-write' } };
+    return { $metadata: { httpStatusCode: 202, requestId: outcome === 'accepted' ? 'synthetic-private-write' : undefined } };
   }
   const writer: RegistryWriter = {
     config: { region: async () => region, maxAttempts: async () => 1 },
@@ -236,6 +237,36 @@ test('no control-plane call when native ownership is revoked after Registry read
   f.onRead(() => f.setOwner(false));
   await assert.rejects(f.service.execute(human, plan, approval.approvalId), denied('ownership-denied'));
   f.assertZeroWrites();
+});
+
+test('revoking native ownership during the atomic claim stops both Registry writes', async (t) => {
+  const f = await fixture(t);
+  const ledger = new ApprovalLedger(f.ledgerPath);
+  try {
+    const { plan, approval } = await f.prepare();
+    const store: ApprovalStore = {
+      get: (id) => ledger.get(id),
+      issue: (record) => ledger.issue(record),
+      generation: (key) => ledger.generation(key),
+      async claim(id, generation, now) {
+        const expiresAt = ledger.claim(id, generation, now);
+        f.setOwner(false);
+        return expiresAt;
+      },
+      record: (...args) => ledger.record(...args),
+      receipt: (id) => ledger.receipt(id),
+    };
+    const asynchronous = await f.open(undefined, store);
+    await assert.rejects(asynchronous.execute(human, plan, approval.approvalId), denied('ownership-denied'));
+    const claimed = ledger.get(approval.approvalId);
+    assert.equal(claimed?.actionStatus, 'failed');
+    assert.equal(typeof claimed?.claimedAt, 'number');
+    f.setOwner(true);
+    await assert.rejects(asynchronous.execute(human, plan, approval.approvalId), denied('approval-used'));
+    f.assertZeroWrites();
+  } finally {
+    ledger.close();
+  }
 });
 
 test('no provider call when a plan adds an unapproved provider argument', async (t) => {
@@ -404,8 +435,55 @@ test('an ambiguous dispatch stays pending, re-reads Registry, and blocks another
   assert.equal(f.calls.quarantine.length, 1);
   f.setStatus('QUARANTINED');
   f.setProbe('quarantine_enforced');
-  assert.equal((await f.service.readBack(human, approval.approvalId)).status, 'verified');
+  const stateOnly = await f.service.readBack(human, approval.approvalId);
+  assert.equal(stateOnly.status, 'submitted');
+  assert.equal(stateOnly.workloadState, 'quarantined');
+  assert.ok(stateOnly.evidenceIds.length >= 3);
+  const reinstatement = await f.service.createPlan(human, { ...request, operation: 'reinstate' });
+  const distinctApproval = await f.service.approve(human, reinstatement);
+  await assert.rejects(f.service.execute(human, reinstatement, distinctApproval.approvalId), denied('target-busy'));
   assert.equal(f.calls.quarantine.length, 1);
+  assert.equal(f.calls.reinstate.length, 0);
+});
+
+test('an accepted result without a linked provider receipt leaves a matching state unattributed', async (t) => {
+  const f = await fixture(t);
+  const { plan, approval } = await f.prepare();
+  f.setOutcome('acceptedWithoutReceipt');
+  assert.equal((await f.service.execute(human, plan, approval.approvalId)).status, 'submitted');
+  f.setStatus('QUARANTINED');
+  f.setProbe('quarantine_enforced');
+  const receipt = await f.service.readBack(human, approval.approvalId);
+  assert.equal(receipt.status, 'submitted');
+  assert.equal(receipt.workloadState, 'quarantined');
+  assert.equal(f.calls.quarantine.length, 1);
+});
+
+test('reopening an older unlinked action restores the pending hold', async (t) => {
+  const f = await fixture(t);
+  const { plan, approval } = await f.prepare();
+  f.setOutcome('timeout');
+  await f.service.execute(human, plan, approval.approvalId);
+  f.setStatus('QUARANTINED');
+  f.setProbe('quarantine_enforced');
+  await f.service.readBack(human, approval.approvalId);
+  f.close(f.service);
+  const previousLedger = new DatabaseSync(f.ledgerPath);
+  try {
+    previousLedger.prepare("UPDATE approvals SET actionStatus = 'verified' WHERE approvalId = ?").run(approval.approvalId);
+  } finally {
+    previousLedger.close();
+  }
+
+  const reopened = await f.open();
+  const stateOnly = await reopened.readBack(human, approval.approvalId);
+  assert.equal(stateOnly.status, 'submitted');
+  assert.equal(stateOnly.workloadState, 'quarantined');
+  const planToReinstate = await reopened.createPlan(human, { ...request, operation: 'reinstate' });
+  const next = await reopened.approve(human, planToReinstate);
+  await assert.rejects(reopened.execute(human, planToReinstate, next.approvalId), denied('target-busy'));
+  assert.equal(f.calls.quarantine.length, 1);
+  assert.equal(f.calls.reinstate.length, 0);
 });
 
 test('a documented provider rejection consumes the approval without reporting a change', async (t) => {
