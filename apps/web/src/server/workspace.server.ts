@@ -1,10 +1,11 @@
-import { constants } from 'node:fs'
-import { open, lstat, link, writeFile, unlink } from 'node:fs/promises'
-import { isAbsolute, join } from 'node:path'
+import { lstat } from 'node:fs/promises'
+import { isAbsolute } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { randomUUID } from 'node:crypto'
 import type { EvidenceRef, InvestigationView, StartInvestigation } from '../../../../packages/contracts/src/index'
 import type { FleetReceipt, WorkloadReceipt, WorkspaceView } from '../workspace'
+import { createManagedInvestigationBroker, type ManagedProgress } from './managed-investigation.server.ts'
+import { loadManagedRuntime, type ManagedModules } from './managed-runtime.server.ts'
+import { privateJson } from './private-json.server.ts'
 
 export const approvedQuestion = 'What does the current evidence indicate for the RUNOPS demonstration workload?'
 const refPattern = /^[a-zA-Z0-9_-]{1,80}$/
@@ -34,6 +35,7 @@ interface WorkspaceConfig {
   caseReceiptFile?: string
   transportVerified: boolean
   fleetFile?: string
+  managed?: ManagedModules
 }
 
 export function record(value: unknown): Json | undefined {
@@ -55,19 +57,6 @@ function observedAt(value: unknown): value is string {
 
 function privatePath(value: unknown): value is string {
   return typeof value === 'string' && isAbsolute(value)
-}
-
-async function privateJson(path: string): Promise<unknown> {
-  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
-  try {
-    const info = await file.stat()
-    if (!info.isFile() || (info.mode & 0o777) !== 0o600 || info.uid !== process.getuid?.() || info.size > 128 * 1024) {
-      throw new Error('Private workspace file unavailable')
-    }
-    return JSON.parse(await file.readFile('utf8'))
-  } finally {
-    await file.close()
-  }
 }
 
 function exactHttps(value: unknown): value is string {
@@ -108,6 +97,7 @@ export async function loadWorkspace(): Promise<WorkspaceConfig | undefined> {
     const directory = await lstat(config.ledgerDirectory)
     if (!directory.isDirectory() || (directory.mode & 0o777) !== 0o700 || directory.uid !== process.getuid?.()) return
     const oauth = oauthBinding(config.oauth)
+    const managed = record(config.managed)
     const ownerSubject = typeof config.ownerSubject === 'string' && subjectPattern.test(config.ownerSubject)
       ? config.ownerSubject : undefined
     let localReadOnlyPreview: WorkspaceConfig['localReadOnlyPreview']
@@ -131,6 +121,9 @@ export async function loadWorkspace(): Promise<WorkspaceConfig | undefined> {
       caseReceiptFile: privatePath(config.caseReceiptFile) ? config.caseReceiptFile : undefined,
       transportVerified: config.transportVerified === true,
       fleetFile: privatePath(config.fleetFile) ? config.fleetFile : undefined,
+      managed: managed && privatePath(managed.supervisor) && privatePath(managed.supervisorConfig) && privatePath(managed.context)
+        ? { supervisor: managed.supervisor, supervisorConfig: managed.supervisorConfig, context: managed.context }
+        : undefined,
     }
   } catch {
     return
@@ -164,6 +157,7 @@ function scopedProjection(value: unknown, input: StartInvestigation): Investigat
       investigationId: input.investigationId, disposition: proposed.disposition,
       explanation: proposed.explanation, evidenceIds: proposed.evidenceIds,
     }
+    if (proposed.explanationOrigin === 'runops_normalized') recommendation.explanationOrigin = 'runops_normalized'
   }
   if (item.status === 'recommendation_ready' && (!recommendation
     || !evidenceSources.every(source => evidence.some(entry => entry.source === source && recommendation.evidenceIds.includes(entry.evidenceId))))) {
@@ -208,21 +202,6 @@ async function readCase(config: WorkspaceConfig): Promise<Investigation | undefi
   }
 }
 
-function acceptancePath(config: WorkspaceConfig) {
-  return join(config.ledgerDirectory, `${config.boundCase.investigationId}.accepted.json`)
-}
-
-async function acceptedByOwner(config: WorkspaceConfig) {
-  try {
-    const entry = record(await privateJson(acceptancePath(config)))
-    return entry?.ownerSubject === config.ownerSubject && entry?.ownerQuickUserArn === config.ownerQuickUserArn
-      && entry?.caseKey === config.caseKey && entry?.targetRef === config.boundCase.targetRef
-      && entry?.investigationId === config.boundCase.investigationId
-  } catch {
-    return false
-  }
-}
-
 async function readFleet(config: WorkspaceConfig): Promise<FleetReceipt[]> {
   if (!config.fleetFile) return []
   try {
@@ -252,47 +231,62 @@ async function readFleet(config: WorkspaceConfig): Promise<FleetReceipt[]> {
   }
 }
 
-export function canStart(config: WorkspaceConfig) {
-  return Boolean(config.oauth && config.transportVerified && config.caseReaderModule && config.caseReceiptFile
-    && config.startUntil > Date.now())
+function canReadManaged(config: WorkspaceConfig, ownerSubject: string | undefined): ownerSubject is string {
+  return Boolean(ownerSubject && config.transportVerified && ownerSubject === config.ownerSubject
+    && ownerSubject === config.oauth?.subject && !config.localReadOnlyPreview)
+}
+
+async function managedBroker(config: WorkspaceConfig, ownerSubject: string | undefined, intendStart: boolean) {
+  if (!canReadManaged(config, ownerSubject)) return
+  const { managed, startUntil, ownerQuickUserArn, boundCase, ledgerDirectory, caseKey } = config
+  const runtime = intendStart && managed && Date.now() < startUntil ? await loadManagedRuntime(managed) : undefined
+  return createManagedInvestigationBroker({
+    directory: ledgerDirectory, ownerQuickUserArn, request: { ownerSubject, caseKey, input: boundCase }, startUntil,
+    project(value) {
+      const item = record(value)
+      const view = scopedProjection(value, boundCase)
+      if (!view || !item || (view.status !== 'recommendation_ready' && view.status !== 'blocked')
+        || view.status !== item.status || view.evidence.length !== (item.evidence as unknown[]).length
+        || view.recommendation?.explanationOrigin !== 'runops_normalized') return
+      return view
+    },
+  }, runtime)
+}
+
+function managedProjection(progress: ManagedProgress | undefined, input: StartInvestigation): Investigation | undefined {
+  if (!progress) return
+  if (progress.execution === 'completed') {
+    const { targetRef: _targetRef, ...view } = progress.view
+    return { view, execution: progress.execution, source: 'managed_bma', observedAt: progress.observedAt }
+  }
+  const { execution } = progress
+  const status = execution === 'accepted' || execution === 'collecting' ? execution : 'blocked'
+  return { view: { investigationId: input.investigationId, status, evidence: [] }, execution, source: 'unavailable', observedAt: null }
 }
 
 export async function operatorWorkspace(ownerQuickUserArn: string, requestOrigin?: string): Promise<WorkspaceView | undefined> {
   const config = await loadWorkspace()
   if (!config || config.ownerQuickUserArn !== ownerQuickUserArn) return
   if (config.localReadOnlyPreview && requestOrigin !== config.localReadOnlyPreview.origin) return
-  const [fleet, investigation] = await Promise.all([readFleet(config), readCase(config)])
+  const broker = await managedBroker(config, config.ownerSubject, true)
+  const [fleet, progress, retained] = await Promise.all([
+    readFleet(config), broker?.read().catch(() => undefined), readCase(config),
+  ])
   return {
     fleet,
     localReadOnlyPreview: config.localReadOnlyPreview ? true : undefined,
-    investigation,
-    stagedPrompt: investigation && canStart(config)
+    investigation: managedProjection(progress, config.boundCase) ?? retained,
+    stagedPrompt: await broker?.ready().catch(() => false)
       ? { investigationId: config.boundCase.investigationId, question: approvedQuestion } : undefined,
   }
 }
 
-export async function readBoundInvestigation(config: WorkspaceConfig): Promise<Investigation | undefined> {
-  if (!config.transportVerified || !await acceptedByOwner(config)) return
-  return readCase(config)
+export async function readBoundInvestigation(config: WorkspaceConfig, authenticatedOwnerSubject: string) {
+  const broker = await managedBroker(config, authenticatedOwnerSubject, false)
+  return managedProjection(await broker?.read(), config.boundCase)
 }
 
-export async function startBoundInvestigation(config: WorkspaceConfig): Promise<Investigation | undefined> {
-  if (!canStart(config)) return
-  const result = await readCase(config)
-  if (!result || !canStart(config)) return
-  const temporary = join(config.ledgerDirectory, `accept-${randomUUID()}.tmp`)
-  await writeFile(temporary, JSON.stringify({
-    ownerSubject: config.ownerSubject, ownerQuickUserArn: config.ownerQuickUserArn,
-    caseKey: config.caseKey, investigationId: config.boundCase.investigationId,
-    targetRef: config.boundCase.targetRef, acceptedAt: new Date().toISOString(),
-  }), { flag: 'wx', mode: 0o600, flush: true })
-  try {
-    await link(temporary, acceptancePath(config))
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-    if (!await acceptedByOwner(config)) return
-  } finally {
-    await unlink(temporary)
-  }
-  return result
+export async function startBoundInvestigation(config: WorkspaceConfig, authenticatedOwnerSubject: string) {
+  const broker = await managedBroker(config, authenticatedOwnerSubject, true)
+  return managedProjection(await broker?.start(), config.boundCase)
 }

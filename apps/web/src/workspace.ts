@@ -22,8 +22,9 @@ export interface WorkspaceView {
   localReadOnlyPreview?: true
   investigation?: {
     view: Omit<InvestigationView, 'targetRef'>
-    source: 'retained_live_bma' | 'unavailable'
+    source: 'retained_live_bma' | 'managed_bma' | 'unavailable'
     observedAt: string | null
+    execution?: 'accepted' | 'collecting' | 'completed' | 'uncertain' | 'expired'
   }
   stagedPrompt?: { investigationId: string; question: string }
 }

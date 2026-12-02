@@ -1,5 +1,5 @@
 import { createRemoteJWKSet, jwtVerify } from 'jose'
-import { loadWorkspace, readBoundInvestigation, record, startBoundInvestigation, type QuickBinding } from './workspace.server'
+import { loadWorkspace, readBoundInvestigation, record, startBoundInvestigation, type QuickBinding } from './workspace.server.ts'
 
 const protocolVersion = '2025-03-26'
 const methods = {
@@ -13,7 +13,7 @@ const inputSchema = {
   additionalProperties: false,
 }
 const tools = [
-  { name: 'runops_start_investigation', description: 'Accept the staged RUNOPS investigation for this operator.', inputSchema },
+  { name: 'runops_start_investigation', description: 'Accept the staged RUNOPS investigation for a fresh managed run.', inputSchema },
   { name: 'runops_get_investigation', description: 'Read evidence and status for the accepted RUNOPS investigation.', inputSchema },
 ]
 const issuerKeys = new Map<string, ReturnType<typeof createRemoteJWKSet>>()
@@ -21,7 +21,7 @@ const issuerKeys = new Map<string, ReturnType<typeof createRemoteJWKSet>>()
 async function authorize(request: Request, binding: QuickBinding) {
   const bearer = request.headers.get('authorization')
   const token = bearer?.length && bearer.length <= 8192 && /^Bearer ([\w.-]+)$/i.exec(bearer)?.[1]
-  if (!token) return false
+  if (!token) return
   const { issuer, audience, subject, clientId, scope } = binding
   const keys = issuerKeys.get(issuer) ?? createRemoteJWKSet(new URL(issuer + '/.well-known/jwks.json'), { timeoutDuration: 5000 })
   issuerKeys.set(issuer, keys)
@@ -29,10 +29,10 @@ async function authorize(request: Request, binding: QuickBinding) {
     const { payload } = await jwtVerify(token, keys, {
       issuer, audience, subject, algorithms: ['RS256'], requiredClaims: ['exp', 'iat'],
     })
-    return payload.aud === audience && payload.client_id === clientId && payload.token_use === 'access'
-      && typeof payload.scope === 'string' && payload.scope.split(' ').includes(scope)
+    if (payload.sub === subject && payload.aud === audience && payload.client_id === clientId && payload.token_use === 'access'
+      && typeof payload.scope === 'string' && payload.scope.split(' ').includes(scope)) return payload.sub
   } catch {
-    return false
+    return
   }
 }
 
@@ -67,7 +67,8 @@ export async function quickMcp(request: Request): Promise<Response> {
   if (!config?.oauth) return json({ error: 'Quick MCP is unavailable.' }, 503)
   const origin = request.headers.get('origin')
   if (origin && origin !== new URL(config.oauth.audience).origin) return json({ error: 'Origin denied.' }, 403)
-  if (!await authorize(request, config.oauth)) {
+  const authenticatedOwnerSubject = await authorize(request, config.oauth)
+  if (!authenticatedOwnerSubject) {
     return new Response(null, { status: 401, headers: { 'WWW-Authenticate': 'Bearer', 'Cache-Control': 'no-store' } })
   }
   if (!request.headers.get('content-type')?.toLowerCase().startsWith('application/json')) return json(null, 415)
@@ -97,11 +98,12 @@ export async function quickMcp(request: Request): Promise<Response> {
         return error(-32602, 'The investigation is unavailable.')
       }
       try {
-        const result = await methods[name as keyof typeof methods](config)
+        const result = await methods[name as keyof typeof methods](config, authenticatedOwnerSubject)
         if (!result) return error(-32000, 'The investigation is unavailable.')
         const { investigationId, status, evidence, recommendation } = result.view
         return reply({ content: [{ type: 'text', text: JSON.stringify({
-          investigationId, status, evidence, recommendation, source: result.source, observedAt: result.observedAt,
+          investigationId, status, evidence, recommendation, execution: result.execution,
+          source: result.source, observedAt: result.observedAt,
         }) }] })
       } catch {
         return error(-32000, 'The investigation is unavailable.')
