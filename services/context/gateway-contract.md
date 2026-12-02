@@ -27,7 +27,7 @@ For staging, exchange the following through ignored handoffs with owner-only dir
 | Governance and Context | Registry ARN and short record ID matched against the exact Infra Runtime ARN |
 | Context | Exact catalog names and private evidence-ledger lookup for the authorized investigation, plus the approved knowledge source commit and revision when available |
 
-The handler, catalog and exact-record reader are locally validated. Staging still needs an actual Gateway target, the scoped provider clients, the deployment binding and the durable private ledger.
+The [preflight report](preflight.md) records which tools completed a live read. Deployment binds the approved source clients to the exact Lambda target and writes observed results to the dedicated private evidence stream.
 
 ## Evidence and correlation
 

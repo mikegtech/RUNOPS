@@ -41,4 +41,8 @@ The trial allocation is up to $4 for Registry and Context together. AWS lists a 
 
 The dedicated IAM read Gateway and exact Context Lambda target reached `READY`. The Gateway resource policy and the three attached application tool schemas were independently read back. The dedicated Lambda reached `Active` with a role limited to writing its exact CloudWatch evidence stream. Its log group has one-day retention. A live invocation while the binding was absent returned `ACCESS_DENIED`.
 
-The private trial package contains the two reviewed runbook revisions at their approved source commit and SHA-256 pins. The public catalog keeps its draft status during review. Live MCP invocation and private ledger correlation require the fresh investigation binding. A separate approval covers any CloudWatch metric permission and its exact Runtime dimensions.
+The private trial package contained the two reviewed runbook revisions at their approved source commit and SHA-256 pins. The public catalog keeps its draft status during review. BMA returned an observed `verification-gap-r1` read through the exact dedicated Gateway and cited it in the investigation. An independent read of the exact CloudWatch evidence stream matched one finding and zero mismatches across evidence ID, revision, time and scope. Registry and signal calls returned unavailable and produced no evidence IDs.
+
+The exact dedicated Runtime and endpoint read back as ready and in the verified account. The private Infra probe receipt matched the bound target version. The scoped Runtime log streams lacked a usable positive probe event, so the signal tool retained its unavailable result. The Lambda role's sole source-related write remained scoped to the exact private evidence stream.
+
+After the proof, the short-lived investigation binding was removed. A live read-back and invocation confirmed the Lambda again denied unbound calls.
