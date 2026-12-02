@@ -132,9 +132,13 @@ async function fixture(t: TestContext) {
     setOutcome: (value: typeof outcome) => { outcome = value; },
     onRead: (hook: () => void) => { beforeRead = hook; },
     assertZeroWrites() {
-      assert.deepEqual(calls.quarantine, []);
-      assert.deepEqual(calls.reinstate, []);
-      assert.deepEqual(calls.probe, []);
+      const counts = {
+        quarantineCalls: calls.quarantine.length,
+        reinstateCalls: calls.reinstate.length,
+        runtimeProbeCalls: calls.probe.length,
+      };
+      assert.deepEqual(counts, { quarantineCalls: 0, reinstateCalls: 0, runtimeProbeCalls: 0 });
+      t.diagnostic(JSON.stringify(counts));
     },
     async prepare() {
       const plan = await service.createPlan(human, request);

@@ -21,7 +21,7 @@ export interface NativeOperator {
   readonly subject: string;
 }
 
-interface ProbeResult {
+export interface ProbeResult {
   outcome: 'quarantine_enforced' | 'invocation_succeeded' | 'inconclusive';
   providerRequestId?: string;
 }
