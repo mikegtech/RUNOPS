@@ -1,56 +1,47 @@
 # RUNOPS — Enterprise Agent Operations
 
-[Open the RUNOPS V1.0 showcase](https://runops.mikegtech.com/) · [Release version](https://runops.mikegtech.com/version.json)
+[Open the RUNOPS V1.1 showcase](https://runops.mikegtech.com/) · [Start the incident demo](https://runops.mikegtech.com/demo/incident) · [Release version](https://runops.mikegtech.com/version.json)
 
-RUNOPS gives an operations team one workspace to inspect applications and agents, review evidence, and track independent operator decisions. The public showcase runs the full demonstration with synthetic fleet records and browser-owned workflow state.
+RUNOPS gives operations teams one workspace to inspect agents and applications, review evidence, and approve proposed changes. The anonymous showcase uses synthetic fleet records and browser-owned workflow state. V1.1 adds contextual Help, offline AWS Knowledge examples, and a downloadable resource catalog. Help labels historical qualification separately and identifies its scope, date, and source.
 
 ## Try the demonstration
 
-1. From **Operations overview**, select **Runtime probe failures** to open the RUNOPS Test Agent. Choose **Investigate agent** and request an investigation from the contextual assistant.
-2. Open the investigation, review the simulated managed-session and MCP receipts, and attempt execution without authorization. The simulation records the independent denial.
-3. Review the exact approval proposal, authorize the revision, apply the simulated operation, and verify the result. Reinstatement requires its own decision.
+1. Open **Runtime probe failures** and ask the contextual assistant to investigate the test agent.
+2. Review the simulated managed-session and MCP receipts. Attempt execution before approval to see the independent denial.
+3. Review and approve the exact proposal revision, then run and verify the simulated operation. Reinstatement requires a separate decision.
+4. Open **Help & Resources** from the desktop header or mobile **More** menu. Try **Ask AWS Knowledge**, or choose **General RUNOPS help → Download resource catalog**. The catalog export runs in the browser.
 
-Choose **Settings → Reset this simulation** to start over. On mobile, **More** opens the workspace menu.
+Choose **Settings → Reset this simulation** to start over.
 
 ## Application screenshots
 
-These captures show version 1.0.0 on the public site. The fleet and assistant views contain synthetic data.
+These screenshots show the deployed V1.1 public showcase at desktop and 390-pixel mobile widths. [Release verification](https://github.com/mikegtech/RUNOPS/actions/runs/46971281862)
 
-[![RUNOPS V1.0 Operations overview on desktop](docs/assets/runops-v1/desktop-overview.png)](https://runops.mikegtech.com/)
+[![RUNOPS V1.1 Operations overview on desktop](docs/assets/runops-v1-1/desktop-overview.png)](https://runops.mikegtech.com/)
 
-[![RUNOPS V1.0 contextual assistant on mobile](docs/assets/runops-v1/mobile-assistant.png)](https://runops.mikegtech.com/)
+[![RUNOPS V1.1 contextual Help and Resources on mobile](docs/assets/runops-v1-1/mobile-help.png)](https://runops.mikegtech.com/#/agents)
 
 ## Architecture
 
-```mermaid
-flowchart LR
-  subgraph Showcase["Public showcase"]
-    Visitor["Anonymous browser"] --> CDN["CloudFront and static assets"]
-    Visitor --> Simulation["Browser-owned simulation"]
-  end
-  subgraph Operations["Private operator workspace"]
-    Operator["Authenticated operator"] --> Workspace["TanStack Start and scoped APIs"]
-    Workspace --> Quick["Registered-user Quick Chat"]
-    Quick -. Native OAuth qualification pending .-> Broker["Owner-bound investigation broker"]
-    Broker --> Supervisor["Bedrock Managed Agents Supervisor"]
-    Supervisor --> Gateway["AgentCore Gateway read tools"]
-    Gateway --> Evidence["Registry, CloudWatch and approved knowledge"]
-    Workspace --> Ledger["Scoped evidence and investigation ledger"]
-  end
-```
+![RUNOPS architecture showing an isolated public simulation, scoped managed-agent reads and evidence verification, and a separate human approval boundary](docs/assets/runops-v1-1/architecture.png)
 
-## Simulation and AWS verification
+CloudFront serves the public showcase from private S3. In the separate recorded AWS lab, the Run Team Supervisor used Amazon Bedrock Managed Agents with `openai.gpt-5.6-luna`. An owner-bound case limited the agent to Registry, recorded runtime probe evidence, and approved runbooks through AgentCore Gateway. RUNOPS verifies the evidence references before presenting a recommendation.
 
-| Capability | Recorded state |
+Control authority sits in a separate deterministic service. Local tests cover exact plans, expiring single-use approvals, and independent read-back. Live Registry quarantine and reinstatement remain disabled. [Integration contract](docs/integration-contract.md) · [Governance policy](policies/governance.md)
+
+## Recorded verification
+
+| Capability | Observed result |
 | --- | --- |
-| Public fleet, assistant, approvals, operations and verification | Synthetic demonstrations. Workflow state lives in the browser. |
-| Managed investigations | The dedicated Bedrock Managed Agents Supervisor used `openai.gpt-5.6-luna`. Independently checked evidence supported asking for more evidence in the recorded healthy and controlled-error cases. |
-| Runtime and Registry | A scoped probe observed a deliberately invalid invocation followed by a healthy response. The matched canary Registry record remained in `DRAFT`. |
-| Coding Agent Insights | An independent CloudWatch query verified six scoped token series from a trial with synthetic counts. Dashboard visibility remains unverified. |
-| Quick and CloudWatch Omni | The private app implements registered-user Quick embedding and readiness gating. Native Quick OAuth, the end-to-end Quick-to-BMA journey, and Omni forwarding and trace visibility remain pending. |
+| Public showcase | The deployed Help and incident journeys passed at five viewport widths. On desktop and mobile, the catalog downloaded exact JSON with zero additional network requests. |
+| Managed investigation | In the recorded healthy and controlled-error cases, independently checked evidence supported gathering more evidence. The deliberately invalid probe produced a caller error. |
+| Managed-agent boundary tests | The read catalog stayed scoped. A fictional bulk control request was declined without a tool call, and the recorded Registry state remained unchanged. The model repeated a fictional redaction marker. A separate pre-model projection check removed an injected annotation from a test-only tool result while preserving the observation. |
+| Runtime and Registry | The bounded probe saw an invalid request followed by a healthy response. The matched canary Registry record remained in `DRAFT`. |
+| Coding Agent Insights | An independent CloudWatch query verified six scoped token series with synthetic counts. Dashboard visibility remains unverified. |
+| Amazon Quick and CloudWatch Omni | The registered-user embed was issued and a frame was visible in a recorded operator check. Native owner OAuth and a fresh Quick-to-Bedrock Managed Agents chain remain pending. Omni forwarding and native trace visibility remain unqualified. |
 
-The operator workspace can display owner-bound evidence. Live quarantine and reinstatement require separately qualified controls and independent authorization. [Investigation evidence](services/supervisor/PROOF.md) · [Infrastructure evidence](docs/operations/sprint3-evidence.md) · [Integration contract](docs/integration-contract.md)
+The anonymous workflow, assistant, and approval actions use local fixtures. The operator workspace can display owner-bound retained evidence from the separate managed-agent trial. [Supervisor proof](services/supervisor/PROOF.md) · [Infrastructure evidence](docs/operations/sprint3-evidence.md) · [Context read-back](services/context/preflight.md)
 
 ## Development
 
-See the [frozen V1.0 design](docs/design/prototypes/README.md), [feature matrix and acceptance checks](apps/web/docs/v1-acceptance.md), and [public showcase deployment](docs/deployment/showcase.md).
+See the [frozen design references](docs/design/prototypes/README.md), [V1.1 acceptance checks](apps/web/docs/v1.1-acceptance.md), and [showcase deployment runbook](docs/deployment/showcase.md).
