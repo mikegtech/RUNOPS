@@ -103,7 +103,7 @@ function Experience() {
   )
 }
 
-type ChatStatus = 'idle' | 'loading' | 'rendered' | 'error'
+type ChatStatus = 'idle' | 'loading' | 'unconfirmed' | 'rendered' | 'error'
 
 function Workspace({ preview, initialRecords, sessionBusy }: {
   preview: boolean
@@ -125,9 +125,13 @@ function Workspace({ preview, initialRecords, sessionBusy }: {
 
     setChatStatus('loading')
     let loaded = false
+    let frameLoaded = false
     let finished = false
     let experience: QuickChatExperience | undefined
-    const deadline = window.setTimeout(() => finish('error'), 60_000)
+    const deadline = window.setTimeout(() => {
+      if (frameLoaded) setChatStatus('unconfirmed')
+      else finish('error')
+    }, 60_000)
 
     function finish(status: 'rendered' | 'error') {
       if (finished) return
@@ -152,6 +156,7 @@ function Workspace({ preview, initialRecords, sessionBusy }: {
           if (event.eventName === 'FRAME_STARTED' || event.eventName === 'FRAME_MOUNTED' || event.eventName === 'FRAME_LOADED') {
             host.dataset.quickFrameStage = event.eventName
           }
+          if (event.eventName === 'FRAME_LOADED') frameLoaded = true
           if ('eventLevel' in event && event.eventLevel === 'ERROR') finish('error')
         },
       }, {
@@ -229,9 +234,9 @@ function Workspace({ preview, initialRecords, sessionBusy }: {
           )}
           {chatStatus === 'loading' && <p className="loading" role="status">Loading Quick Chat…</p>}
           {chatStatus === 'rendered' && <span className="sr-only" role="status">Quick Chat rendered</span>}
-          {chatStatus === 'error' && (
+          {(chatStatus === 'unconfirmed' || chatStatus === 'error') && (
             <div className="empty">
-              <p role="alert">Quick Chat could not render.</p>
+              <p role="alert">{chatStatus === 'unconfirmed' ? 'Quick Chat has not confirmed readiness.' : 'Quick Chat could not render.'}</p>
               <button className="quiet" type="button" onClick={() => window.location.reload()}>Reload page</button>
             </div>
           )}
