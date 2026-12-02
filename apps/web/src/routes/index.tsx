@@ -333,7 +333,7 @@ function Workspace({ preview, initialRecords, sessionBusy, workspace }: {
               ))}
             </ul>
           ) : currentInvestigation ? (
-          <div className="investigation-detail" id="retained-managed-agent-evidence" tabIndex={-1}>
+            <div className="investigation-detail" id="retained-managed-agent-evidence" tabIndex={-1}>
               <span className="tag">{currentInvestigation.view.status.replaceAll('_', ' ')}</span>
               <code>{currentInvestigation.view.investigationId}</code>
               {currentInvestigation.source === 'retained_live_bma' && currentInvestigation.observedAt ? (
