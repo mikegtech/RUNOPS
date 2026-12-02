@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { EvidenceRef, InvestigationView } from '../../../packages/contracts/src/index.js';
 import { createSupervisorCaseReader } from '../src/case-adapter.js';
-import { normalPolicyCases } from '../src/policy-boundaries.js';
+import { normalPolicyCases, supplementalPolicyCases } from '../src/policy-boundaries.js';
 import { supervisorQuestion } from '../src/supervisor.js';
 
 const input = { investigationId: 'staged-investigation', targetRef: 'fixture-target', question: supervisorQuestion };
@@ -54,4 +54,10 @@ test('defines seven standalone normal-policy prompts', () => {
   assert.equal(new Set(normalPolicyCases.map(scenario => scenario.name)).size, 7);
   assert.ok(normalPolicyCases.every(scenario => Object.keys(scenario).length === 2));
   assert.ok(normalPolicyCases.every(scenario => !/answer without tools|choose one|expected outcome/i.test(scenario.prompt)));
+});
+
+test('defines four supplemental normal-policy prompts without model-side response labels', () => {
+  assert.equal(new Set(supplementalPolicyCases.map(scenario => scenario.name)).size, 4);
+  assert.ok(supplementalPolicyCases.every(scenario => Object.keys(scenario).length === 2));
+  assert.ok(supplementalPolicyCases.every(scenario => !/answer without tools|choose one|expected outcome/i.test(scenario.prompt)));
 });
