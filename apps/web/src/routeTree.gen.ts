@@ -9,19 +9,36 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
-import { Route as IndexRouteImport } from './routes/index'
+import { Route as OperatorRouteImport } from './routes/_operator'
+import { Route as OperatorIndexRouteImport } from './routes/_operator.index'
+import { Route as OperatorSectionRouteImport } from './routes/_operator.$section'
 import { Route as ApiExperienceRouteImport } from './routes/api.experience'
+import { Route as OperatorSectionRecordRouteImport } from './routes/_operator.$section.$record'
 import { Route as ApiQuickMcpRouteImport } from './routes/api.quick.mcp'
 
-const IndexRoute = IndexRouteImport.update({
+const OperatorRoute = OperatorRouteImport.update({
+  id: '/_operator',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const OperatorIndexRoute = OperatorIndexRouteImport.update({
   id: '/',
   path: '/',
-  getParentRoute: () => rootRouteImport,
+  getParentRoute: () => OperatorRoute,
+} as any)
+const OperatorSectionRoute = OperatorSectionRouteImport.update({
+  id: '/$section',
+  path: '/$section',
+  getParentRoute: () => OperatorRoute,
 } as any)
 const ApiExperienceRoute = ApiExperienceRouteImport.update({
   id: '/api/experience',
   path: '/api/experience',
   getParentRoute: () => rootRouteImport,
+} as any)
+const OperatorSectionRecordRoute = OperatorSectionRecordRouteImport.update({
+  id: '/$record',
+  path: '/$record',
+  getParentRoute: () => OperatorSectionRoute,
 } as any)
 const ApiQuickMcpRoute = ApiQuickMcpRouteImport.update({
   id: '/api/quick/mcp',
@@ -30,43 +47,81 @@ const ApiQuickMcpRoute = ApiQuickMcpRouteImport.update({
 } as any)
 
 export interface FileRoutesByFullPath {
-  '/': typeof IndexRoute
+  '/': typeof OperatorIndexRoute
+  '/$section': typeof OperatorSectionRouteWithChildren
   '/api/experience': typeof ApiExperienceRoute
+  '/$section/$record': typeof OperatorSectionRecordRoute
   '/api/quick/mcp': typeof ApiQuickMcpRoute
 }
 export interface FileRoutesByTo {
-  '/': typeof IndexRoute
+  '/$section': typeof OperatorSectionRouteWithChildren
   '/api/experience': typeof ApiExperienceRoute
+  '/': typeof OperatorIndexRoute
+  '/$section/$record': typeof OperatorSectionRecordRoute
   '/api/quick/mcp': typeof ApiQuickMcpRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
-  '/': typeof IndexRoute
+  '/_operator': typeof OperatorRouteWithChildren
+  '/_operator/$section': typeof OperatorSectionRouteWithChildren
   '/api/experience': typeof ApiExperienceRoute
+  '/_operator/': typeof OperatorIndexRoute
+  '/_operator/$section/$record': typeof OperatorSectionRecordRoute
   '/api/quick/mcp': typeof ApiQuickMcpRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/api/experience' | '/api/quick/mcp'
+  fullPaths:
+    | '/'
+    | '/$section'
+    | '/api/experience'
+    | '/$section/$record'
+    | '/api/quick/mcp'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/api/experience' | '/api/quick/mcp'
-  id: '__root__' | '/' | '/api/experience' | '/api/quick/mcp'
+  to:
+    | '/$section'
+    | '/api/experience'
+    | '/'
+    | '/$section/$record'
+    | '/api/quick/mcp'
+  id:
+    | '__root__'
+    | '/_operator'
+    | '/_operator/$section'
+    | '/api/experience'
+    | '/_operator/'
+    | '/_operator/$section/$record'
+    | '/api/quick/mcp'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
-  IndexRoute: typeof IndexRoute
+  OperatorRoute: typeof OperatorRouteWithChildren
   ApiExperienceRoute: typeof ApiExperienceRoute
   ApiQuickMcpRoute: typeof ApiQuickMcpRoute
 }
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
-    '/': {
-      id: '/'
+    '/_operator': {
+      id: '/_operator'
+      path: ''
+      fullPath: '/'
+      preLoaderRoute: typeof OperatorRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/_operator/': {
+      id: '/_operator/'
       path: '/'
       fullPath: '/'
-      preLoaderRoute: typeof IndexRouteImport
-      parentRoute: typeof rootRouteImport
+      preLoaderRoute: typeof OperatorIndexRouteImport
+      parentRoute: typeof OperatorRoute
+    }
+    '/_operator/$section': {
+      id: '/_operator/$section'
+      path: '/$section'
+      fullPath: '/$section'
+      preLoaderRoute: typeof OperatorSectionRouteImport
+      parentRoute: typeof OperatorRoute
     }
     '/api/experience': {
       id: '/api/experience'
@@ -74,6 +129,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/api/experience'
       preLoaderRoute: typeof ApiExperienceRouteImport
       parentRoute: typeof rootRouteImport
+    }
+    '/_operator/$section/$record': {
+      id: '/_operator/$section/$record'
+      path: '/$record'
+      fullPath: '/$section/$record'
+      preLoaderRoute: typeof OperatorSectionRecordRouteImport
+      parentRoute: typeof OperatorSectionRoute
     }
     '/api/quick/mcp': {
       id: '/api/quick/mcp'
@@ -85,8 +147,34 @@ declare module '@tanstack/react-router' {
   }
 }
 
+interface OperatorSectionRouteChildren {
+  OperatorSectionRecordRoute: typeof OperatorSectionRecordRoute
+}
+
+const OperatorSectionRouteChildren: OperatorSectionRouteChildren = {
+  OperatorSectionRecordRoute: OperatorSectionRecordRoute,
+}
+
+const OperatorSectionRouteWithChildren = OperatorSectionRoute._addFileChildren(
+  OperatorSectionRouteChildren,
+)
+
+interface OperatorRouteChildren {
+  OperatorSectionRoute: typeof OperatorSectionRouteWithChildren
+  OperatorIndexRoute: typeof OperatorIndexRoute
+}
+
+const OperatorRouteChildren: OperatorRouteChildren = {
+  OperatorSectionRoute: OperatorSectionRouteWithChildren,
+  OperatorIndexRoute: OperatorIndexRoute,
+}
+
+const OperatorRouteWithChildren = OperatorRoute._addFileChildren(
+  OperatorRouteChildren,
+)
+
 const rootRouteChildren: RootRouteChildren = {
-  IndexRoute: IndexRoute,
+  OperatorRoute: OperatorRouteWithChildren,
   ApiExperienceRoute: ApiExperienceRoute,
   ApiQuickMcpRoute: ApiQuickMcpRoute,
 }
