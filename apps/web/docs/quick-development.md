@@ -1,6 +1,6 @@
 # Quick Chat development and verification
 
-The TanStack Start shell keeps native investigation reservations beside the embedded Quick Chat. Quick owns the conversation history. The composer sends a predefined synthetic question and a server-issued investigation reference. A reservation stays in the browser's RUNOPS records while it awaits the connector. The shell currently holds sessions and reservations in server memory and needs a service integration before it can display investigation progress or evidence.
+The TanStack Start workspace keeps Quick Chat beside read-only investigation and fleet evidence. Quick owns the conversation history. The live composer sends the server-staged question and investigation reference after the Quick SDK confirms readiness. The local preview uses transient synthetic reservations.
 
 ## Local preview
 
@@ -39,8 +39,6 @@ The Quick owner needs an approved billable-usage envelope, a dedicated agent and
 
 ### Cognito and Gateway preflight
 
-Capture the exact **Redirect URL** from the native Quick custom MCP setup after choosing **User authentication (OAuth)**. Stop before creating the connector. If the wizard requires a reachable endpoint before it displays the callback, have the Gateway owner provide an isolated route that returns the OAuth challenge and exposes no tool access. [Quick MCP setup](https://docs.aws.amazon.com/quick/latest/userguide/mcp-integration.html)
-
 Use the dedicated Cognito pool's configured issuer discovery document. Copy the **Authorization URL** and **Token URL** from that document. If discovery does not advertise dynamic client registration, use a dedicated app client with authorization code, PKCE S256, and the exact captured callback. Enter the app **Client ID** in Quick and use its public-client option or the confidential client secret according to the approved registration. Authorize only the dedicated read scope. [Cognito discovery](https://docs.aws.amazon.com/cognito/latest/developerguide/federation-endpoints.html) · [Cognito authorization endpoint](https://docs.aws.amazon.com/cognito/latest/developerguide/authorization-endpoint.html)
 
 Require all of the following at the Gateway before allowing tool calls. Keep the exact values in the private handoff. [Gateway JWT authorizer](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/inbound-jwt-authorizer.html)
@@ -54,6 +52,30 @@ Require all of the following at the Gateway before allowing tool calls. Keep the
 | Human and token type | The approved immutable Cognito `sub` mapped to the RUNOPS owner, and `token_use=access` |
 
 Check the live Gateway's unauthenticated MCP response for **401** and a Bearer challenge with the protected-resource metadata reference. Verify that metadata advertises the exact resource, issuer, and read scope. After the owner signs in through Quick, prove that the approved access token can reach the authorized read tool. Verify denial for missing or mismatched client, audience, scope, subject, or token type before attaching further tools. Keep the Gateway closed until all bindings are established. [Gateway challenge and metadata](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-inbound-auth.html)
+
+### Private workspace handoff
+
+The signed-in Quick owner can open **Connectors → Create for your team → Model Context Protocol (MCP)**, use the dedicated Gateway endpoint from the private receipt, choose **Public network** for resource and authorization, and select **Next → User authentication (OAuth)**. Capture the exact Redirect URL privately and stop before **Create and continue**. AWS documents tool discovery after the authentication step. If the wizard blocks navigation before displaying the callback, record the failing step so the team can resolve that dependency. [Quick MCP wizard](https://docs.aws.amazon.com/quick/latest/userguide/mcp-integration.html)
+
+Set `RUNOPS_WORKSPACE_FILE` to an owner-only JSON file with mode `0600`. The workspace is scoped to one staged case per approved Quick operator. The following values are supplied privately and remain server-side.
+
+| Field | Purpose |
+|---|---|
+| `ownerQuickUserArn` | Exact registered Quick user for the native operator session |
+| `ownerSubject` | Approved immutable Cognito subject. Required for investigation access |
+| `case` | `key`, `investigationId`, `targetRef`, and ISO timestamp `startUntil` |
+| `caseReaderModule` | Absolute path to the trusted compiled Supervisor `case-adapter` module |
+| `caseReceiptFile` | Mode-`0600` retained Supervisor staging envelope for that owner and case |
+| `fleetFile` | Optional mode-`0600` owner-scoped receipt feed. Each receipt carries target reference, source, observed time, state, and sanitized summary |
+| `ledgerDirectory` | Absolute path to the private mode-`0700` acceptance ledger |
+| `oauth` | Exact `issuer`, `clientId`, `audience`, `scope`, `subject`, and `redirectUri` |
+| `transportVerified` | Set true after proving the dedicated transport preserves the authorized principal end to end |
+
+The application MCP route validates the bearer signature and claims independently. The targetless, MCP-only Gateway can provide OAuth discovery and anonymous denial while bindings are pending. AWS supports JWT passthrough for HTTP and AgentCore Runtime targets. A deployed MCP aggregation target needs a separately verified identity-preserving design. The application route requires the actual access token and ignores caller-supplied identity hints. [Gateway outbound authorization](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-building-adding-targets-authorization.html)
+
+For the existing MCP Gateway, a candidate is a REQUEST interceptor with `passRequestHeaders`. Verify the exact JWT bindings in the interceptor and return a denial before any target call on mismatch. Keep the bearer token in memory and omit it from logs and the target payload. Send only a short-lived server-authenticated proof bound to the owner, tool, and investigation to an IAM-isolated target. AWS documents that Lambda targets receive allowed headers in their invocation client context. Prove that caller-supplied identity headers, direct invocation, and mismatched or replayed proofs are denied before enabling this path. [MCP interceptor contract](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-interceptors-types.html) · [Gateway header propagation](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-headers.html)
+
+Start writes one atomic acceptance record for the staged case. Get reads that owner's matching acceptance and the retained Supervisor view. The approved Supervisor worker generates live BMA proof separately under the bound Context configuration. An unavailable or unverified proof yields an evidence gap in the workspace. A prior Fleet health probe is displayed with its observation time.
 
 ### Native tool calls
 

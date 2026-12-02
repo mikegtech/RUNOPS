@@ -65,3 +65,9 @@ select, input { width: 100%; padding: .35rem .65rem; color: inherit; background:
 @media (max-width: 46rem) {
   .workspace { grid-template-columns: minmax(0, 1fr); }
 }
+
+.workspace-nav { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin-bottom: 1.15rem; }
+.workspace-nav [aria-pressed="true"] { color: #101a1a; background: var(--accent); }
+.workspace-nav .tag { margin-inline-start: auto; }
+.investigation-detail { display: grid; justify-items: start; gap: .65rem; padding: 1.25rem; }
+.investigation-detail .records { width: 100%; }

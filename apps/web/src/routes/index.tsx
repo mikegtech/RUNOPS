@@ -9,6 +9,8 @@ import {
   type SessionView,
 } from '../experience'
 
+import type { WorkspaceView } from '../workspace'
+
 export const Route = createFileRoute('/')({ component: Experience })
 
 async function experienceRequest<T>(input?: Record<string, unknown>): Promise<T> {
@@ -30,6 +32,23 @@ function Experience() {
   useEffect(() => {
     experienceRequest<SessionView>().then(setSession).catch(() => setError('RUNOPS is unavailable.'))
   }, [])
+
+  const live = session?.signedIn && !session.preview
+  useEffect(() => {
+    if (!live || busy) return
+    let active = true
+    const timer = window.setInterval(() => {
+      experienceRequest<SessionView>().then((view) => {
+        if (active) setSession(view)
+      }).catch(() => {
+        if (active) setSession((prior) => prior?.signedIn ? { ...prior, workspace: undefined } : prior)
+      })
+    }, 5000)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+    }
+  }, [live, busy])
 
   async function signIn(preview: boolean, accessCode?: FormDataEntryValue | null) {
     setBusy(true)
@@ -62,7 +81,6 @@ function Experience() {
           <strong className="wordmark">RUNOPS</strong>
           {session?.signedIn && (
             <div className="session-controls">
-              {session.preview && <span className="tag">Local preview</span>}
               <button className="quiet" onClick={signOut} disabled={busy}>Sign out</button>
             </div>
           )}
@@ -79,6 +97,7 @@ function Experience() {
             preview={session.preview}
             initialRecords={session.investigations}
             sessionBusy={busy}
+            workspace={session.workspace}
           />
         ) : session ? (
           <section className="panel sign-in" aria-labelledby="sign-in-title">
@@ -105,16 +124,19 @@ function Experience() {
 
 type ChatStatus = 'idle' | 'loading' | 'unconfirmed' | 'rendered' | 'error'
 
-function Workspace({ preview, initialRecords, sessionBusy }: {
+function Workspace({ preview, initialRecords, sessionBusy, workspace }: {
   preview: boolean
   initialRecords: InvestigationReservation[]
   sessionBusy: boolean
+  workspace?: WorkspaceView
 }) {
   const container = useRef<HTMLDivElement>(null)
   const chat = useRef<QuickChatExperience | null>(null)
   const [chatStatus, setChatStatus] = useState<ChatStatus>('idle')
   const [scenario, setScenario] = useState<Scenario>('availability')
   const [records, setRecords] = useState(initialRecords)
+  const [screen, setScreen] = useState<'Chat' | 'Fleet' | 'Investigation'>('Chat')
+  const currentInvestigation = workspace?.investigation
   const [message, setMessage] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [sendError, setSendError] = useState('')
@@ -134,7 +156,7 @@ function Workspace({ preview, initialRecords, sessionBusy }: {
     }, 60_000)
 
     function finish(status: 'rendered' | 'error') {
-      if (finished) return
+      if (finished && status === 'rendered') return
       finished = true
       window.clearTimeout(deadline)
       chat.current = status === 'rendered' ? experience ?? null : null
@@ -175,11 +197,7 @@ function Workspace({ preview, initialRecords, sessionBusy }: {
           }
           if (event.eventName === 'ERROR_OCCURRED') {
             host.dataset.quickContentStage = event.eventName
-            if (!finished) finish('error')
-            else {
-              chat.current = null
-              setChatStatus('error')
-            }
+            finish('error')
           }
         },
       })
@@ -192,86 +210,143 @@ function Workspace({ preview, initialRecords, sessionBusy }: {
   async function submitPrompt(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const quick = chat.current
-    if (submitting || sessionBusy || (!preview && !quick)) return
+    if (submitting || sessionBusy || (!preview && (!quick || !workspace?.stagedPrompt))) return
     setSubmitting(true)
     setMessage('')
     setSendError('')
-    let reserved = false
 
     try {
-      const record = await experienceRequest<InvestigationReservation>({ action: 'reserve', scenario })
-      reserved = true
-      setRecords((previous) => [record, ...previous].slice(0, 50))
-      if (quick) {
-        const prompt = `${scenarios[scenario].question}\nRUNOPS investigation reference: ${record.investigationId}`
+      if (preview) {
+        const record = await experienceRequest<InvestigationReservation>({ action: 'reserve', scenario })
+        setRecords((previous) => [record, ...previous].slice(0, 50))
+        setMessage('Synthetic investigation reserved for this preview session.')
+      } else if (quick) {
+        const staged = await experienceRequest<NonNullable<WorkspaceView['stagedPrompt']>>({ action: 'prompt' })
+        if (chat.current !== quick) throw new Error('Quick Chat is unavailable.')
+        const prompt = `${staged.question}\nRUNOPS investigation reference: ${staged.investigationId}`
         const response = await quick.sendPrompt(prompt)
         if (!response.success) throw new Error('Quick Chat did not acknowledge the prompt.')
-        setMessage('Quick Chat acknowledged the prompt. The investigation is awaiting the connector.')
-      } else {
-        setMessage('Synthetic investigation reserved for this preview session.')
+        setMessage('Quick Chat acknowledged the prompt.')
       }
     } catch {
-      setSendError(reserved
-        ? 'RUNOPS reserved the investigation. Quick Chat submission could not be confirmed.'
-        : 'RUNOPS could not reserve the investigation.')
+      setSendError(preview ? 'RUNOPS could not reserve the investigation.' : 'Quick Chat submission could not be confirmed.')
     } finally {
       setSubmitting(false)
     }
   }
 
   return (
-    <div className="workspace">
-      <section className="panel chat" aria-labelledby="chat-title">
-        <div className="panel-header">
-          <h2 id="chat-title">Quick Chat</h2>
-          <p>Conversation history stays in Amazon Quick.</p>
-        </div>
-        <div className="chat-body">
-          <div className="embed" ref={container} hidden={preview || chatStatus === 'idle' || chatStatus === 'error'} />
-          {preview && <p className="empty">Quick Chat is disabled in this local preview.</p>}
-          {!preview && chatStatus === 'idle' && (
-            <div className="empty"><button className="quiet" type="button" onClick={startChat} disabled={sessionBusy}>Open Quick Chat</button></div>
-          )}
-          {chatStatus === 'loading' && <p className="loading" role="status">Loading Quick Chat…</p>}
-          {chatStatus === 'rendered' && <span className="sr-only" role="status">Quick Chat rendered</span>}
-          {(chatStatus === 'unconfirmed' || chatStatus === 'error') && (
-            <div className="empty">
-              <p role="alert">{chatStatus === 'unconfirmed' ? 'Quick Chat has not confirmed readiness.' : 'Quick Chat could not render.'}</p>
-              <button className="quiet" type="button" onClick={() => window.location.reload()}>Reload page</button>
+    <>
+      <nav className="workspace-nav" aria-label="RUNOPS workspace">
+        {(['Chat', 'Fleet', 'Investigation'] as const).map((view) => (
+          <button key={view} className="quiet" type="button" aria-pressed={screen === view} onClick={() => setScreen(view)}>{view}</button>
+        ))}
+        <span className="tag">{preview ? 'Synthetic preview' : 'Read-only operations'}</span>
+      </nav>
+      <div className={screen === 'Chat' ? 'workspace' : undefined} hidden={screen === 'Fleet'}>
+        <section className="panel chat" aria-labelledby="chat-title" hidden={screen !== 'Chat'}>
+          <div className="panel-header">
+            <h2 id="chat-title">Quick Chat</h2>
+            <p>Conversation history stays in Amazon Quick.</p>
+          </div>
+          <div className="chat-body">
+            <div className="embed" ref={container} hidden={preview || chatStatus === 'idle' || chatStatus === 'error'} />
+            {preview && <p className="empty">Quick Chat is disabled in this local preview.</p>}
+            {!preview && chatStatus === 'idle' && (
+              <div className="empty"><button className="quiet" type="button" onClick={startChat} disabled={sessionBusy}>Open Quick Chat</button></div>
+            )}
+            {chatStatus === 'loading' && <p className="loading" role="status">Loading Quick Chat…</p>}
+            {chatStatus === 'rendered' && <span className="sr-only" role="status">Quick Chat rendered</span>}
+            {(chatStatus === 'unconfirmed' || chatStatus === 'error') && (
+              <div className="empty">
+                <p role="alert">{chatStatus === 'unconfirmed' ? 'Quick Chat has not confirmed readiness.' : 'Quick Chat could not render.'}</p>
+                <button className="quiet" type="button" onClick={() => window.location.reload()}>Reload page</button>
+              </div>
+            )}
+          </div>
+          <form className="composer" onSubmit={submitPrompt}>
+            {preview ? <>
+              <label htmlFor="scenario">Synthetic prompt</label>
+              <select id="scenario" value={scenario} onChange={(event) => setScenario(event.target.value as Scenario)} disabled={submitting}>
+                {Object.entries(scenarios).map(([key, value]) => <option key={key} value={key}>{value.title}</option>)}
+              </select>
+              <p className="prompt-text">{scenarios[scenario].question}</p>
+            </> : <p className="prompt-text">{workspace?.stagedPrompt?.question ?? 'No authorized case is ready for Quick Chat.'}</p>}
+            <button className="primary" type="submit" disabled={sessionBusy || submitting
+              || (!preview && (chatStatus !== 'rendered' || !workspace?.stagedPrompt))}>
+              {submitting ? 'Submitting…' : preview ? 'Reserve investigation' : 'Send to Quick Chat'}
+            </button>
+            {message && <p role="status">{message}</p>}
+            {sendError && <p className="error" role="alert">{sendError}</p>}
+          </form>
+        </section>
+        <section className="panel" aria-labelledby="native-title">
+          <div className="panel-header">
+            <h2 id="native-title">Investigation</h2>
+            <p>Evidence for the dedicated workload. This workspace has no control authority.</p>
+          </div>
+          {preview ? records.length === 0 ? <p className="empty records-empty">No investigations yet.</p> : (
+            <ul className="records">
+              {records.map((record) => (
+                <li key={record.investigationId}>
+                  <strong>{scenarios[record.scenario].title}</strong>
+                  <span className="tag">Synthetic preview</span>
+                  <code>{record.investigationId}</code>
+                  <time dateTime={record.createdAt}>{formatTime(record.createdAt)}</time>
+                </li>
+              ))}
+            </ul>
+          ) : currentInvestigation ? (
+            <div className="investigation-detail">
+              <span className="tag">{currentInvestigation.view.status.replaceAll('_', ' ')}</span>
+              <code>{currentInvestigation.view.investigationId}</code>
+              {currentInvestigation.source === 'retained_live_bma' && currentInvestigation.observedAt ? (
+                <p>Retained live BMA receipt · {formatTime(currentInvestigation.observedAt)}</p>
+              ) : <p>Verified investigation evidence is unavailable.</p>}
+              {currentInvestigation.view.recommendation && <p>{currentInvestigation.view.recommendation.explanation}</p>}
+              <ul className="records">
+                {currentInvestigation.view.evidence.map((evidence) => (
+                  <li key={evidence.evidenceId}>
+                    <strong>{sourceLabels[evidence.source]}</strong>
+                    <p>{evidence.summary}</p>
+                    <time dateTime={evidence.observedAt}>{formatTime(evidence.observedAt)}</time>
+                    <code>{evidence.evidenceId}</code>
+                  </li>
+                ))}
+              </ul>
             </div>
-          )}
-        </div>
-        <form className="composer" onSubmit={submitPrompt}>
-          <label htmlFor="scenario">Synthetic prompt</label>
-          <select id="scenario" value={scenario} onChange={(event) => setScenario(event.target.value as Scenario)} disabled={submitting}>
-            {Object.entries(scenarios).map(([key, value]) => <option key={key} value={key}>{value.title}</option>)}
-          </select>
-          <p className="prompt-text">{scenarios[scenario].question}</p>
-          <button className="primary" type="submit" disabled={sessionBusy || submitting || (!preview && chatStatus !== 'rendered')}>
-            {submitting ? 'Submitting…' : preview ? 'Reserve investigation' : 'Send to Quick Chat'}
-          </button>
-          {message && <p role="status">{message}</p>}
-          {sendError && <p className="error" role="alert">{sendError}</p>}
-        </form>
-      </section>
-      <section className="panel" aria-labelledby="native-title">
-        <div className="panel-header">
-          <h2 id="native-title">RUNOPS records</h2>
-          <p>Investigation references for this operator.</p>
-        </div>
-        {records.length === 0 ? <p className="empty records-empty">No investigations yet.</p> : (
-          <ul className="records">
-            {records.map((record) => (
-              <li key={record.investigationId}>
-                <strong>{scenarios[record.scenario].title}</strong>
-                <span className="tag">{preview ? 'Synthetic preview' : 'Awaiting connector'}</span>
-                <code>{record.investigationId}</code>
-                <time dateTime={record.createdAt}>{record.createdAt.slice(0, 16).replace('T', ' ')} UTC</time>
+          ) : <p className="empty records-empty">No scoped investigation receipt is available.</p>}
+        </section>
+      </div>
+      {screen === 'Fleet' && (
+        <section className="panel" aria-labelledby="fleet-title">
+          <div className="panel-header">
+            <h2 id="fleet-title">Fleet</h2>
+            <p>Read-only observations for the dedicated workload.</p>
+          </div>
+          {workspace?.fleet.length ? <ul className="records">
+            {workspace.fleet.map((receipt, index) => (
+              <li key={index}>
+                <strong>{sourceLabels[receipt.source]}</strong>
+                <span className="tag">{receipt.state}</span>
+                <p>{receipt.summary}</p>
+                <time dateTime={receipt.observedAt}>{formatTime(receipt.observedAt)}</time>
               </li>
             ))}
-          </ul>
-        )}
-      </section>
-    </div>
+          </ul> : <p className="empty records-empty">No scoped fleet observations are available.</p>}
+        </section>
+      )}
+    </>
   )
+}
+
+const sourceLabels = {
+  registry: 'Agent Registry',
+  cloudwatch: 'CloudWatch',
+  knowledge: 'Runbook',
+  runtime_probe: 'Runtime health probe',
+}
+
+function formatTime(value: string) {
+  return new Date(value).toISOString().slice(0, 16).replace('T', ' ') + ' UTC'
 }

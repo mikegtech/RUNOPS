@@ -1,3 +1,5 @@
+import type { WorkspaceView } from './workspace'
+
 export const scenarios = {
   availability: {
     title: 'Check runtime availability',
@@ -23,7 +25,7 @@ export interface InvestigationReservation {
 
 export type SessionView =
   | { signedIn: false; preview: boolean }
-  | { signedIn: true; preview: boolean; investigations: InvestigationReservation[] }
+  | { signedIn: true; preview: boolean; investigations: InvestigationReservation[]; workspace?: WorkspaceView }
 
 export interface QuickEmbed {
   url: string

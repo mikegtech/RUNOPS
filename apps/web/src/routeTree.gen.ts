@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as ApiExperienceRouteImport } from './routes/api.experience'
+import { Route as ApiQuickMcpRouteImport } from './routes/api.quick.mcp'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -22,31 +23,40 @@ const ApiExperienceRoute = ApiExperienceRouteImport.update({
   path: '/api/experience',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiQuickMcpRoute = ApiQuickMcpRouteImport.update({
+  id: '/api/quick/mcp',
+  path: '/api/quick/mcp',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/api/experience': typeof ApiExperienceRoute
+  '/api/quick/mcp': typeof ApiQuickMcpRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/api/experience': typeof ApiExperienceRoute
+  '/api/quick/mcp': typeof ApiQuickMcpRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/api/experience': typeof ApiExperienceRoute
+  '/api/quick/mcp': typeof ApiQuickMcpRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/api/experience'
+  fullPaths: '/' | '/api/experience' | '/api/quick/mcp'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/api/experience'
-  id: '__root__' | '/' | '/api/experience'
+  to: '/' | '/api/experience' | '/api/quick/mcp'
+  id: '__root__' | '/' | '/api/experience' | '/api/quick/mcp'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   ApiExperienceRoute: typeof ApiExperienceRoute
+  ApiQuickMcpRoute: typeof ApiQuickMcpRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -65,12 +75,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiExperienceRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/quick/mcp': {
+      id: '/api/quick/mcp'
+      path: '/api/quick/mcp'
+      fullPath: '/api/quick/mcp'
+      preLoaderRoute: typeof ApiQuickMcpRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   ApiExperienceRoute: ApiExperienceRoute,
+  ApiQuickMcpRoute: ApiQuickMcpRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

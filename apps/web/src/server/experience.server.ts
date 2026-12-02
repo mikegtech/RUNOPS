@@ -2,6 +2,8 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { GenerateEmbedUrlForRegisteredUserCommand, QuickSightClient } from '@aws-sdk/client-quicksight'
 import { isScenario, type InvestigationReservation, type QuickEmbed, type SessionView } from '../experience'
 
+import { operatorWorkspace } from './workspace.server'
+
 const sessionCookie = 'runops_operator'
 const sessionSeconds = 30 * 60
 const previewOrigin = 'http://localhost:3000'
@@ -85,12 +87,13 @@ function signIn(accessCode: unknown, isPreview: boolean, origin: URL) {
   }
 }
 
-function sessionView(operator?: Operator): SessionView {
+async function sessionView(operator?: Operator): Promise<SessionView> {
   if (!operator) return { signedIn: false, preview: previewEnabled(allowedOrigin()) }
   return {
     signedIn: true,
     preview: operator.preview,
-    investigations: reservations.get(operator.owner) ?? [],
+    investigations: operator.preview ? reservations.get(operator.owner) ?? [] : [],
+    workspace: !operator.preview ? await operatorWorkspace(operator.owner) : undefined,
   }
 }
 
@@ -135,8 +138,10 @@ async function getQuickEmbed(quickUserArn: string, origin: URL): Promise<EmbedRe
   return { code: 'QUICK_UNAVAILABLE' }
 }
 
-export function readExperience(request: Request) {
-  return reply(sessionView(currentSession(request)?.operator))
+export async function readExperience(request: Request) {
+  const current = currentSession(request)
+  const view = await sessionView(current?.operator)
+  return reply(current && !currentSession(request) ? await sessionView() : view)
 }
 
 export async function updateExperience(request: Request) {
@@ -158,7 +163,7 @@ export async function updateExperience(request: Request) {
     const operator = { ...identity, expiresAt: Date.now() + sessionSeconds * 1000 }
     const token = randomBytes(32).toString('hex')
     sessions.set(token, operator)
-    return reply(sessionView(operator), 200, cookieValue(token, sessionSeconds, origin))
+    return reply(await sessionView(operator), 200, cookieValue(token, sessionSeconds, origin))
   }
 
   if (!current) return reply({ error: 'Sign in to continue.' }, 401)
@@ -166,7 +171,7 @@ export async function updateExperience(request: Request) {
   switch (input?.action) {
     case 'sign-out':
       forgetSession(token, operator)
-      return reply(sessionView(), 200, cookieValue('', 0, origin))
+      return reply(await sessionView(), 200, cookieValue('', 0, origin))
     case 'embed': {
       if (!operator.quickUserArn) return reply({ error: 'The local preview uses synthetic data only.' }, 409)
       const embed = await getQuickEmbed(operator.quickUserArn, origin)
@@ -176,7 +181,15 @@ export async function updateExperience(request: Request) {
       }
       return reply(embed)
     }
+    case 'prompt': {
+      if (operator.preview) return reply({ error: 'The local preview stays in RUNOPS.' }, 409)
+      const workspace = await operatorWorkspace(operator.owner)
+      if (!currentSession(request)) return reply({ error: 'Sign in to continue.' }, 401)
+      if (!workspace?.stagedPrompt) return reply({ error: 'No authorized case is staged.' }, 409)
+      return reply(workspace.stagedPrompt)
+    }
     case 'reserve': {
+      if (!operator.preview) return reply({ error: 'Use the server-staged RUNOPS case.' }, 409)
       if (!isScenario(input.scenario)) return reply({ error: 'Choose a synthetic investigation prompt.' }, 400)
       const investigation = {
         investigationId: randomUUID(),
