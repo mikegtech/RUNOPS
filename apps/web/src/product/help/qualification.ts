@@ -19,6 +19,7 @@ export interface Qualification {
 const { references } = catalog
 const baseline = '2026-12-02'
 const sprint6Readback = 'https://github.com/mikegtech/RUNOPS/blob/b80dadd7e82f6225c5c460bdea1faad59ef50f19/docs/operations/sprint-6-readback.md'
+const codexDashboardReadback = 'https://github.com/mikegtech/RUNOPS/blob/3a979b71584938932553f2f6d4bac750db359f4e/docs/operations/sprint-6-readback.md#coding-agent-insights'
 type Check = Pick<Qualification, 'state' | 'scope' | 'summary'>
 
 function check(integration: IntegrationId, id: string, capability: string, data: Check, label: string, url?: string): Qualification {
@@ -69,8 +70,13 @@ const capabilityChecks: Qualification[] = [
     state: 'Recorded evidence', scope: 'Dedicated Omni domain and space', summary: 'AWS reported the space active, the default Dataset present, and Transaction Search using CloudWatch Logs. Owner-only data access still needs verification.',
   }, 'December 2 Omni access read-back', `${sprint6Readback}#cloudwatch-omni`),
   check('coding', 'coding-metric-readback', 'Scoped CloudWatch token series read-back', {
-    state: 'Recorded evidence', scope: 'Single synthetic coding-agent metrics trial', summary: 'An independent CloudWatch query verified six token series with synthetic counts and zero paid inference. Native Coding Agent Insights dashboard visibility remains unverified.',
+    state: 'Recorded evidence', scope: 'Single synthetic coding-agent metrics trial', summary: 'An independent CloudWatch query verified six token series with synthetic counts and zero paid inference.',
   }, 'Sprint 3 infrastructure evidence', references.telemetry),
+  check('coding', 'coding-native-token-chart', 'Native Codex token charts', {
+    state: 'Recorded evidence',
+    scope: 'Signed-in CloudWatch console for one synthetic Codex trial',
+    summary: 'The owner saw 8 synthetic tokens in Coding Agent Insights and Query Studio. The native token-type chart matched the independently reviewed export of 5 input and 3 output. API Requests, Active Users, and Conversation Turns were blank in the owner’s view.',
+  }, 'December 2 Codex dashboard read-back', codexDashboardReadback),
   check('iam', 'iam-scoped-reads', 'Dedicated read roles and control denial', {
     state: 'Recorded evidence', scope: 'Eight scoped identities and exact canary controls', summary: 'Independent IAM simulations denied Registry and Runtime quarantine and reinstatement. The Supervisor Gateway still exposes only the three approved reads.',
   }, 'December 2 IAM read-back', `${sprint6Readback}#iam-and-native-controls`),
