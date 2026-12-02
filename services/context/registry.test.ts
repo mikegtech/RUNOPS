@@ -1,6 +1,6 @@
 import { deepStrictEqual, strictEqual } from 'node:assert';
 import { test } from 'node:test';
-import { assessRegistry } from './registry.js';
+import { assessRegistry, readBoundRegistry } from './registry.js';
 import type { RegistryBinding } from './registry.js';
 
 const account = '0'.repeat(12);
@@ -26,12 +26,24 @@ const record = {
   }],
   quarantineReason: 'synthetic private reason',
 };
+const runtimeFacts = {
+  provider: 'aws-agent-registry',
+  recordType: 'AGENT',
+  runtime: 'agentcore-runtime',
+  owner: 'bound-account',
+  provenance: 'auto-detected-runtime',
+};
 
 test('projects eligible Registry and discovery evidence without private fields', () => {
   const discovery = { registryRecords: [record], errors: [] };
   deepStrictEqual(assessRegistry(binding, registry, record, discovery), {
     status: 'observed',
-    observation: { eligibility: 'eligible', quarantineStatus: 'not_reported', discoverability: 'visible' },
+    observation: {
+      ...runtimeFacts,
+      eligibility: 'eligible',
+      quarantineStatus: 'not_reported',
+      discoverability: 'visible',
+    },
   });
 });
 
@@ -107,6 +119,7 @@ test('distinguishes exact discovery absence, denial, and an unrelated record', (
     deepStrictEqual(assessRegistry(binding, registry, quarantined, discovery), {
       status: 'observed',
       observation: {
+        ...runtimeFacts,
         eligibility: 'eligible',
         quarantineStatus: 'quarantined',
         discoverability: expected[index],
@@ -122,4 +135,38 @@ test('preserves in-progress and unknown quarantine states', () => {
     return result.status === 'observed' && result.observation.quarantineStatus;
   });
   deepStrictEqual(actual, ['quarantining', 'reinstating', 'unknown']);
+});
+
+test('the scoped reader fetches only the expected Registry and exact record', async () => {
+  const requests: unknown[] = [];
+  const result = await readBoundRegistry(binding, {
+    getRegistry: async input => {
+      requests.push(input);
+      return { value: registry, requestId: 'private-registry-request' };
+    },
+    getRegistryRecord: async input => {
+      requests.push(input);
+      return { value: record, requestId: 'private-record-request' };
+    },
+    batchGetDiscoverableRecord: async input => {
+      requests.push(input);
+      return { value: { registryRecords: [record], errors: [] }, requestId: 'private-discovery-request' };
+    },
+  });
+  deepStrictEqual(requests, [
+    { registryId: binding.registryArn },
+    { registryId: binding.registryArn, recordId: binding.recordId },
+    { entries: [{ registryId: binding.registryArn, recordIds: [binding.recordId] }] },
+  ]);
+  strictEqual(result.status === 'observed' && result.observation.discoverability, 'visible');
+});
+
+test('the scoped reader rejects an unbound Runtime without a source call', async () => {
+  const forbidden = async (): Promise<never> => { throw new Error('unexpected provider call'); };
+  const result = await readBoundRegistry({ ...binding, runtimeArn: '' }, {
+    getRegistry: forbidden,
+    getRegistryRecord: forbidden,
+    batchGetDiscoverableRecord: forbidden,
+  });
+  deepStrictEqual(result, { status: 'unavailable', reason: 'scope_mismatch' });
 });

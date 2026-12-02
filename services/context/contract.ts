@@ -35,6 +35,11 @@ type ContextResult<Source extends EvidenceRef['source'], Observation> = Investig
 );
 
 export type RegistryObservation = {
+  provider: 'aws-agent-registry';
+  recordType: 'AGENT' | 'MCP' | 'GATEWAY' | 'CUSTOM' | 'SKILL' | 'WEB_BOT' | 'unknown';
+  runtime: 'agentcore-runtime' | 'unverified';
+  owner: 'bound-account';
+  provenance: 'auto-detected-runtime' | 'manual' | 'unverified';
   eligibility: 'eligible' | 'ineligible' | 'unverified';
   quarantineStatus: 'quarantining' | 'quarantined' | 'reinstating' | 'not_reported' | 'unknown';
   discoverability: 'visible' | 'not_returned' | 'unverified';
@@ -43,7 +48,7 @@ export type RegistryObservation = {
 export type RuntimeSignalsObservation = {
   windowStart: string;
   windowEnd: string;
-  // A null metric has no complete data for this window. A zero is measured.
+  // Aggregate emitted datapoints from a complete response. Missing metrics stay null.
   invocations: number | null;
   errors: number | null;
   throttles: number | null;

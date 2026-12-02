@@ -38,6 +38,19 @@ type RegistryAssessment =
   | { status: 'observed'; observation: RegistryObservation }
   | { status: 'unavailable'; reason: 'scope_mismatch' };
 
+type RegistryRead<Value> = { value: Value; requestId: string };
+
+type RegistryClient = {
+  getRegistry: (input: { registryId: string }) => Promise<RegistryRead<RegistrySnapshot>>;
+  getRegistryRecord: (input: {
+    registryId: string;
+    recordId: string;
+  }) => Promise<RegistryRead<RecordSnapshot>>;
+  batchGetDiscoverableRecord: (input: {
+    entries: [{ registryId: string; recordIds: [string] }];
+  }) => Promise<RegistryRead<DiscoverySnapshot>>;
+};
+
 function sameRecord(record: RecordIdentity, binding: RegistryBinding): boolean {
   return record.registryArn === binding.registryArn && record.recordId === binding.recordId;
 }
@@ -82,6 +95,20 @@ function quarantineStatus(status: string | undefined): RegistryObservation['quar
   }
 }
 
+function recordType(type: string | undefined): RegistryObservation['recordType'] {
+  switch (type) {
+    case 'AGENT':
+    case 'MCP':
+    case 'GATEWAY':
+    case 'CUSTOM':
+    case 'SKILL':
+    case 'WEB_BOT':
+      return type;
+    default:
+      return 'unknown';
+  }
+}
+
 export function assessRegistry(
   binding: RegistryBinding,
   registry: RegistrySnapshot,
@@ -99,10 +126,11 @@ export function assessRegistry(
     provenance?.relation === 'DETECTED_FROM' &&
     provenance.sourceType === 'AWS::BedrockAgentCore::Runtime' &&
     provenance.sourceId === binding.runtimeArn;
+  const autoDetectedRuntime = record.createdByAutoDetection === true && matchingRuntime;
   const eligible = registry.status === 'READY' && autoDetection?.status === 'ACTIVE' &&
     autoDetection.configuration?.scope === 'ACCOUNT' &&
     autoDetection.configuration.enabled === true && record.recordType === 'AGENT' &&
-    record.createdByAutoDetection === true && matchingRuntime;
+    autoDetectedRuntime;
 
   if (provenance?.sourceId && provenance.sourceId !== binding.runtimeArn) {
     return { status: 'unavailable', reason: 'scope_mismatch' };
@@ -116,9 +144,50 @@ export function assessRegistry(
   return {
     status: 'observed',
     observation: {
+      provider: 'aws-agent-registry',
+      recordType: recordType(record.recordType),
+      runtime: autoDetectedRuntime ? 'agentcore-runtime' : 'unverified',
+      owner: 'bound-account',
+      provenance: autoDetectedRuntime ? 'auto-detected-runtime' :
+        record.createdByAutoDetection === false ? 'manual' : 'unverified',
       eligibility: eligible ? 'eligible' : ineligible ? 'ineligible' : 'unverified',
       quarantineStatus: quarantineStatus(record.quarantineStatus),
       discoverability: discoveryStatus(discovery, binding),
+    },
+  };
+}
+
+export async function readBoundRegistry(binding: RegistryBinding, client: RegistryClient) {
+  if (!accountScopeMatches(binding)) {
+    return { status: 'unavailable', reason: 'scope_mismatch' } as const;
+  }
+
+  const recordRequest = { registryId: binding.registryArn, recordId: binding.recordId };
+  const [registry, record] = await Promise.all([
+    client.getRegistry({ registryId: recordRequest.registryId }),
+    client.getRegistryRecord(recordRequest),
+  ]);
+  const assessment = assessRegistry(binding, registry.value, record.value);
+  if (assessment.status === 'unavailable') return assessment;
+
+  let discovery: RegistryRead<DiscoverySnapshot> | undefined;
+  try {
+    discovery = await client.batchGetDiscoverableRecord({
+      entries: [{ registryId: recordRequest.registryId, recordIds: [recordRequest.recordId] }],
+    });
+  } catch {
+    // A discovery failure leaves the verified control-plane observation intact.
+  }
+  return {
+    ...assessment,
+    observation: {
+      ...assessment.observation,
+      discoverability: discoveryStatus(discovery?.value, binding),
+    },
+    privateReceipt: {
+      registryRequestId: registry.requestId,
+      recordRequestId: record.requestId,
+      discoveryRequestId: discovery?.requestId,
     },
   };
 }
