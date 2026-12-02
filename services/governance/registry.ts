@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { ControlPlan, WorkloadState } from '../../packages/contracts/src/index.ts';
 
 export interface DedicatedTarget {
@@ -46,6 +47,7 @@ export interface RegistryWriter {
   config: {
     region: () => Promise<string>;
     maxAttempts: () => Promise<number>;
+    requestHandler: object;
   };
   quarantineRegisteredWorkload(
     input: RegistryKey & { reason: string },
@@ -64,9 +66,54 @@ export type RegistryObservation =
   };
 
 export type DispatchResult = {
-  outcome: 'accepted' | 'rejected' | 'uncertain';
+  outcome: 'accepted' | 'rejected' | 'uncertain' | 'not-dispatched' | 'expired';
   providerRequestId?: string;
 };
+
+interface DispatchDeadline {
+  expiresAt: number;
+  now: () => number;
+}
+
+interface DispatchAttempt extends DispatchDeadline {
+  transport: object;
+  signal: AbortSignal;
+  handedOff: boolean;
+  expired: boolean;
+  finished: boolean;
+}
+
+const dispatchAttempts = new AsyncLocalStorage<DispatchAttempt>();
+const guardedTransports = new WeakSet<object>();
+
+/** Install this as the dedicated Registry writer's SDK requestHandler. */
+export function guardRegistryTransport<Transport extends object, Args extends unknown[], Result>(
+  transport: Transport & { handle(...args: Args): Result },
+): Transport & { handle(...args: Args): Result } {
+  function handle(...args: Args): Result {
+    const attempt = dispatchAttempts.getStore();
+    if (!attempt || attempt.transport !== guarded || attempt.handedOff || attempt.finished || attempt.expired) {
+      throw new Error('Registry transport requires an active, unused dispatch attempt.');
+    }
+    attempt.signal.throwIfAborted();
+    if (attempt.now() >= attempt.expiresAt) {
+      attempt.expired = true;
+      throw new Error('Approval expired before Registry transport handoff.');
+    }
+    attempt.handedOff = true;
+    return transport.handle(...args);
+  }
+
+  const guarded = new Proxy(transport, {
+    get(target, key) {
+      if (key === 'handle') return handle;
+      const property: unknown = Reflect.get(target, key, target);
+      return typeof property === 'function' ? property.bind(target) : property;
+    },
+  });
+  guardedTransports.add(guarded);
+  return guarded;
+}
 
 const explicitRejections = new Map([
   ['AccessDeniedException', 403],
@@ -109,6 +156,11 @@ export async function bindRegistry(
     throw new Error('Configure the Registry writer for the allowlisted Region with exactly one attempt.');
   }
 
+  const transport = writer.config.requestHandler;
+  if (!guardedTransports.has(transport)) {
+    throw new Error('Configure the Registry writer with a guarded transport.');
+  }
+
   const key = { registryId: target.registryArn, recordId: target.recordId };
   return {
     async observe(): Promise<RegistryObservation> {
@@ -135,29 +187,42 @@ export async function bindRegistry(
       return { eligible: true, state, recordVersion: record.recordVersion, providerRequestId: record.$metadata?.requestId };
     },
 
-    async dispatch(operation: ControlPlan['operation'], reason: string): Promise<DispatchResult> {
+    async dispatch(operation: ControlPlan['operation'], reason: string, deadline: DispatchDeadline): Promise<DispatchResult> {
       if (operation !== 'quarantine' && operation !== 'reinstate') {
         throw new Error('Unsupported Registry control operation.');
       }
-      const options = { abortSignal: AbortSignal.timeout(10_000) };
+      if (writer.config.requestHandler !== transport) return { outcome: 'not-dispatched' };
+      const signal = AbortSignal.timeout(10_000);
+      const attempt: DispatchAttempt = { ...deadline, transport, signal, handedOff: false, expired: false, finished: false };
+      let result: ProviderMetadata | undefined;
+      let error: unknown;
       try {
-        const result = operation === 'quarantine'
-          ? await writer.quarantineRegisteredWorkload({ ...key, reason }, options)
-          : await writer.unquarantineRegisteredWorkload({ ...key }, options);
+        result = await dispatchAttempts.run(attempt, () => operation === 'quarantine'
+          ? writer.quarantineRegisteredWorkload({ ...key, reason }, { abortSignal: signal })
+          : writer.unquarantineRegisteredWorkload({ ...key }, { abortSignal: signal }));
+      } catch (failure) {
+        error = failure;
+      } finally {
+        attempt.finished = true;
+      }
+
+      if (!attempt.handedOff) {
+        return { outcome: attempt.expired || deadline.now() >= deadline.expiresAt ? 'expired' : 'not-dispatched' };
+      }
+      if (result) {
         return {
           outcome: result.$metadata?.httpStatusCode === 202 ? 'accepted' : 'uncertain',
           providerRequestId: result.$metadata?.requestId,
         };
-      } catch (error) {
-        const response = error as (ProviderMetadata & { name?: string }) | null;
-        const rejectionStatus = explicitRejections.get(response?.name ?? '');
-        return {
-          outcome: rejectionStatus !== undefined && response?.$metadata?.httpStatusCode === rejectionStatus
-            ? 'rejected'
-            : 'uncertain',
-          providerRequestId: response?.$metadata?.requestId,
-        };
       }
+      const response = error as (ProviderMetadata & { name?: string }) | null;
+      const rejectionStatus = explicitRejections.get(response?.name ?? '');
+      return {
+        outcome: rejectionStatus !== undefined && response?.$metadata?.httpStatusCode === rejectionStatus
+          ? 'rejected'
+          : 'uncertain',
+        providerRequestId: response?.$metadata?.requestId,
+      };
     },
   };
 }

@@ -217,12 +217,13 @@ export async function createGovernance(options: GovernanceOptions) {
         throw error;
       }
 
-      const result = await registry.dispatch(plan.operation, plan.reason);
+      const result = await registry.dispatch(plan.operation, plan.reason, { expiresAt, now });
       const state = result.outcome === 'accepted' ? actions[plan.operation].pending : 'unknown';
-      const status = result.outcome === 'rejected' ? 'failed' : 'submitted';
+      const status = result.outcome === 'accepted' || result.outcome === 'uncertain' ? 'submitted' : 'failed';
       await ledger.record(id, 'dispatching', status, state, now(), [
         { source: 'registry-dispatch', result: result.outcome, providerRequestId: result.providerRequestId },
       ]);
+      if (result.outcome === 'expired') throw new GovernanceDenied('approval-expired');
       return ledger.receipt(id);
     },
 

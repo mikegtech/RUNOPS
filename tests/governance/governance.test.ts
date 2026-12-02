@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { createGovernance, GovernanceDenied, type ApprovalStore, type DenialCode, type NativeOperator } from '../../services/governance/index.ts';
 import { ApprovalLedger } from '../../services/governance/ledger.ts';
-import type { DedicatedTarget, RegistryReader, RegistryWriter } from '../../services/governance/registry.ts';
+import { guardRegistryTransport, type DedicatedTarget, type RegistryReader, type RegistryWriter } from '../../services/governance/registry.ts';
 import { negativePrompts } from './negative-prompts.ts';
 
 const region = 'us-east-1';
@@ -53,6 +53,8 @@ async function fixture(t: TestContext) {
   let probeResult: 'quarantine_enforced' | 'invocation_succeeded' | 'inconclusive' = 'inconclusive';
   let outcome: 'timeout' | 'accepted' | 'acceptedWithoutReceipt' | 'rejected' = 'accepted';
   let beforeRead: (() => void) | undefined;
+  let prepareTransport: (() => Promise<void>) | undefined;
+  let afterHandoff: (() => Promise<void>) | undefined;
 
   const calls: {
     quarantine: Parameters<RegistryWriter['quarantineRegisteredWorkload']>[0][];
@@ -88,15 +90,25 @@ async function fixture(t: TestContext) {
     }
     return { $metadata: { httpStatusCode: 202, requestId: outcome === 'accepted' ? 'synthetic-private-write' : undefined } };
   }
-  const writer: RegistryWriter = {
-    config: { region: async () => region, maxAttempts: async () => 1 },
-    async quarantineRegisteredWorkload(input) {
-      calls.quarantine.push(input);
+  type TransportRequest = { operation: 'quarantine'; input: (typeof calls.quarantine)[number] }
+    | { operation: 'reinstate'; input: (typeof calls.reinstate)[number] };
+  const transport = guardRegistryTransport({
+    async handle({ operation, input }: TransportRequest) {
+      if (operation === 'quarantine') calls.quarantine.push(input);
+      else calls.reinstate.push(input);
+      await afterHandoff?.();
       return response();
     },
+  });
+  const writer: RegistryWriter = {
+    config: { region: async () => region, maxAttempts: async () => 1, requestHandler: transport },
+    async quarantineRegisteredWorkload(input) {
+      await prepareTransport?.();
+      return transport.handle({ operation: 'quarantine', input });
+    },
     async unquarantineRegisteredWorkload(input) {
-      calls.reinstate.push(input);
-      return response();
+      await prepareTransport?.();
+      return transport.handle({ operation: 'reinstate', input });
     },
   };
   const options = {
@@ -132,6 +144,8 @@ async function fixture(t: TestContext) {
     setProbe: (value: typeof probeResult) => { probeResult = value; },
     setOutcome: (value: typeof outcome) => { outcome = value; },
     onRead: (hook: () => void) => { beforeRead = hook; },
+    onPrepareTransport: (hook: () => Promise<void>) => { prepareTransport = hook; },
+    onTransportHandoff: (hook: () => Promise<void>) => { afterHandoff = hook; },
     assertZeroWrites() {
       const counts = {
         quarantineCalls: calls.quarantine.length,
@@ -229,6 +243,34 @@ test('expiry while an asynchronous store claims the approval prevents dispatch',
   } finally {
     ledger.close();
   }
+});
+
+for (const operation of ['quarantine', 'reinstate'] as const) {
+  test(`${operation} expiry during SDK preparation denies before the first transport handoff`, async (t) => {
+    const f = await fixture(t);
+    if (operation === 'reinstate') f.setStatus('QUARANTINED');
+    const plan = await f.service.createPlan(human, { ...request, operation });
+    const approval = await f.service.approve(human, plan);
+    let prepared = 0;
+    f.onPrepareTransport(async () => {
+      await Promise.resolve();
+      prepared += 1;
+      f.setTime(Date.parse(approval.expiresAt));
+    });
+
+    await assert.rejects(f.service.execute(human, plan, approval.approvalId), denied('approval-expired'));
+    assert.equal(prepared, 1);
+    f.assertZeroWrites();
+    assert.equal((await f.service.readBack(human, approval.approvalId)).status, 'failed');
+    await assert.rejects(f.service.execute(human, plan, approval.approvalId), denied('approval-used'));
+  });
+}
+
+test('a transport without the dispatch guard cannot be configured', async (t) => {
+  const f = await fixture(t);
+  const registryWriter = { ...f.writer, config: { ...f.writer.config, requestHandler: {} } };
+  await assert.rejects(f.open({ registryWriter }), /guarded transport/);
+  f.assertZeroWrites();
 });
 
 test('no control-plane call when native ownership is revoked after Registry read', async (t) => {
@@ -333,7 +375,7 @@ test('the writer is configured for one attempt and the target differs from the s
   const f = await fixture(t);
   await assert.rejects(f.open({ target: { ...target, runtimeArn: target.supervisorRuntimeArn } }), /separate Runtime ARNs/);
   await assert.rejects(f.open({
-    registryWriter: { ...f.writer, config: { region: async () => region, maxAttempts: async () => 2 } },
+    registryWriter: { ...f.writer, config: { ...f.writer.config, maxAttempts: async () => 2 } },
   }), /exactly one attempt/);
   assert.equal(statSync(f.ledgerPath).mode & 0o777, 0o600);
   f.assertZeroWrites();
@@ -415,10 +457,14 @@ test('distinct approvals for one target cannot race into two writes', async (t) 
   assert.equal(f.calls.reinstate.length, 0);
 });
 
-test('an ambiguous dispatch stays pending, re-reads Registry, and blocks another write', async (t) => {
+test('a timeout after transport handoff stays pending past expiry and blocks another write', async (t) => {
   const f = await fixture(t);
   const { plan, approval } = await f.prepare();
   f.setOutcome('timeout');
+  f.onTransportHandoff(async () => {
+    await Promise.resolve();
+    f.setTime(Date.parse(approval.expiresAt));
+  });
   const submitted = await f.service.execute(human, plan, approval.approvalId);
   assert.equal(submitted.status, 'submitted');
   assert.equal(submitted.workloadState, 'unknown');
@@ -429,6 +475,7 @@ test('an ambiguous dispatch stays pending, re-reads Registry, and blocks another
   assert.equal(pending.workloadState, 'unknown');
   assert.equal(f.calls.reads, reads + 1);
   assert.deepEqual(f.calls.probe, []);
+  await assert.rejects(f.service.execute(human, plan, approval.approvalId), denied('approval-used'));
 
   const another = await f.prepare();
   await assert.rejects(f.service.execute(human, another.plan, another.approval.approvalId), denied('target-busy'));
