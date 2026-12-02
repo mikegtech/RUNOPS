@@ -76,8 +76,11 @@ describe('shared V1.1 learning catalog', () => {
   it('renders separately scoped qualification facts and keeps owner-session observations out of the public model', () => {
     const observed = quickContentObservation('2026-12-02T16:00:00Z')
     const records = qualificationsFor('quick', 'showcase', [observed])
-    expect(records.map(row => row.state)).toEqual(['Simulated demonstration', 'Recorded evidence', 'Integration unavailable', 'Recorded evidence'])
+    expect(records.map(row => row.state)).toEqual(['Simulated demonstration', 'Recorded evidence', 'Integration unavailable', 'Recorded evidence', 'Recorded evidence'])
     expect(records.every(row => row.capability && row.scope && row.observedOn && row.source.label)).toBe(true)
+    expect(qualificationsFor('registry', 'showcase').find(row => row.id === 'registry-canary-draft')?.summary).toContain('DRAFT')
+    expect(qualificationsFor('registry', 'showcase').find(row => row.id === 'registry-controls')?.state).toBe('Integration unavailable')
+    expect(integrationIds.flatMap(id => qualificationsFor(id, 'showcase')).every(row => !row.source.url || isResourceUrl(row.source.url))).toBe(true)
     expect(qualificationsFor('quick', 'operator', [observed])[0]).toEqual(observed)
     expect(qualificationsFor('omni', 'showcase')[0].state).toBe('Integration unavailable')
     expect(qualificationsFor('continuum', 'operator')[0].state).toBe('Preview access pending')
