@@ -2,6 +2,44 @@ import { eventStream, json, object, signedRequest } from './aws-http.js';
 import type { AwsRequest } from './aws-http.js';
 import { mcpVersion, region } from './bma-config.js';
 import type { BmaConfig } from './bma-config.js';
+import {
+  BedrockAgentCoreControlClient,
+  GetGatewayCommand,
+  GetGatewayTargetCommand,
+  paginateListGatewayTargets,
+} from '@aws-sdk/client-bedrock-agentcore-control';
+
+export async function verifyGatewayConfiguration(
+  config: BmaConfig,
+  client = new BedrockAgentCoreControlClient({ region }),
+) {
+  const gatewayIdentifier = config.gatewayArn.split('/')[1];
+  const gateway = await client.send(new GetGatewayCommand({ gatewayIdentifier }));
+  const versions = gateway.protocolConfiguration?.mcp?.supportedVersions;
+  if (gateway.gatewayArn !== config.gatewayArn || gateway.status !== 'READY' || gateway.authorizerType !== 'AWS_IAM' ||
+      versions?.length !== 1 || versions[0] !== mcpVersion) {
+    throw new Error('The dedicated IAM Gateway and MCP version could not be verified.');
+  }
+  const targets = [];
+  for await (const page of paginateListGatewayTargets({ client }, { gatewayIdentifier })) {
+    targets.push(...(page.items ?? []));
+    if (targets.length > 1) throw new Error('The dedicated Gateway exposes an unexpected target.');
+  }
+  const [selected] = targets;
+  if (!selected?.targetId || selected.status !== 'READY') throw new Error('The dedicated Context target is unavailable.');
+
+  const target = await client.send(new GetGatewayTargetCommand({
+    gatewayIdentifier,
+    targetId: selected.targetId,
+  }));
+  const lambda = target.targetConfiguration?.mcp?.lambda;
+  const tools = lambda?.toolSchema?.inlinePayload;
+  const expected = new Set(Object.values(config.tools));
+  if (!target.name || !lambda || tools?.length !== expected.size ||
+      tools.some(tool => !tool.name || !expected.delete(`${target.name}___${tool.name}`))) {
+    throw new Error('The dedicated Gateway exposes an unexpected tool catalog.');
+  }
+}
 
 export async function verifyGatewayCatalog(
   endpoint: string,

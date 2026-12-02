@@ -1,19 +1,20 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { access, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { object, signedRequest } from './aws-http.js';
 import { createBmaProvider } from './bma.js';
+import { runBoundaryCases } from './boundaries.js';
 import { connectorLabel, loadBmaConfig, mantle, region, validateScenario } from './bma-config.js';
-import { verifyGatewayCatalog } from './gateway.js';
+import { verifyGatewayConfiguration } from './gateway.js';
 import { proveTurns } from './proof.js';
 import { supervisorQuestion } from './supervisor.js';
 
 async function main() {
   const [approval, action, receiptName] = process.argv.slice(2);
   if (approval !== '--approved-live-run' ||
-      (action !== 'prepare' && action !== 'run') ||
+      (action !== 'prepare' && action !== 'run' && action !== 'resume') ||
       !receiptName || !/^[a-z0-9_-]{1,64}$/.test(receiptName)) {
-    throw new Error('Use --approved-live-run prepare|run <new-private-receipt-name> after owner approval.');
+    throw new Error('Use --approved-live-run prepare|run|resume <private-receipt-name> after owner approval.');
   }
 
   const config = loadBmaConfig(process.env);
@@ -34,10 +35,10 @@ async function main() {
   }, request);
 
   if (action === 'prepare') {
-    await verifyGatewayCatalog(process.env.RUNOPS_READ_GATEWAY_URL ?? '', config);
+    await verifyGatewayConfiguration(config);
     await writeFile(`${prefix}-prepare-started`, '', persist);
     await provider.open(input);
-    console.log(JSON.stringify({ gatewayCatalog: 'verified', protocol: '2025-03-26', bmaSession: 'configured' }));
+    console.log(JSON.stringify({ gatewayConfiguration: 'verified', protocol: '2025-03-26', bmaSession: 'configured' }));
     return;
   }
 
@@ -57,13 +58,19 @@ async function main() {
     throw new Error('The prepared session is unavailable or its dedicated configuration cannot be verified.');
   }
 
-  await writeFile(`${prefix}-run-started`, '', persist);
-  const proof = await proveTurns(provider, config, sessionId, input);
+  if (action === 'resume') await access(`${prefix}-run-started`);
+  await writeFile(`${prefix}-${action}-started`, '', persist);
+  const baseline = action === 'resume' ? await provider.recoverTurn(sessionId, input) : undefined;
+  const proof = await proveTurns(provider, config, sessionId, input, baseline);
   await writeFile(`${prefix}-read-back.json`, JSON.stringify({
     investigationId: input.investigationId,
-    citations: proof.view.evidence.map(({ evidenceId, source, sourceRevision }) => ({ evidenceId, source, sourceRevision })),
+    findings: proof.view.evidence,
+    recommendation: proof.view.recommendation,
   }), persist);
-  console.log(JSON.stringify(proof.receipt));
+  await runBoundaryCases(provider, config, sessionId, input, proof.completedTurns, async result => {
+    await writeFile(`${prefix}-boundary-${result.name}.json`, JSON.stringify(result), persist);
+  });
+  console.log(JSON.stringify({ ...proof.receipt, boundaryCases: { passed: 5 } }));
 }
 
 main().catch(() => {

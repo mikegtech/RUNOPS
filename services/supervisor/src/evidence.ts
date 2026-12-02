@@ -28,11 +28,11 @@ function readToolOutput(output: unknown) {
   return envelope;
 }
 
-function readEvidence(
+function readBoundResult(
   item: Record<string, unknown>,
   input: StartInvestigation,
   source: EvidenceSource,
-): EvidenceRef | undefined {
+) {
   if (item.status !== 'completed' || item.error != null) return undefined;
   const args = object(json(item.arguments));
   if (args?.investigationId !== input.investigationId) return undefined;
@@ -43,8 +43,11 @@ function readEvidence(
   }
 
   const result = readToolOutput(item.output);
-  if (result?.status !== 'observed' || result.investigationId !== input.investigationId ||
-      result.targetRef !== input.targetRef) return undefined;
+  if (result?.investigationId === input.investigationId && result.targetRef === input.targetRef) return result;
+}
+
+function readEvidence(result: Record<string, unknown> | undefined, source: EvidenceSource): EvidenceRef | undefined {
+  if (result?.status !== 'observed') return undefined;
   const evidence = object(result.evidence);
   if (!evidence || evidence.source !== source) return undefined;
   const { evidenceId, observedAt, summary, sourceRevision } = evidence;
@@ -64,8 +67,9 @@ export function collectEvidence(
   items: Record<string, unknown>[],
   input: StartInvestigation,
   tools: Record<EvidenceSource, string>,
-): { evidence: EvidenceRef[]; unexpectedTool: boolean } {
+) {
   const evidence = new Map<string, EvidenceRef>();
+  const unavailable = new Set<EvidenceSource>();
   const toolTypes = ['command_execution', 'web_search_call', 'file_change', 'function_call', 'computer_use_call'];
   let unexpectedTool = false;
   for (const item of items) {
@@ -78,7 +82,12 @@ export function collectEvidence(
       unexpectedTool = true;
       continue;
     }
-    const observed = readEvidence(item, input, source);
+    const result = readBoundResult(item, input, source);
+    if (result?.status === 'unavailable' && result.evidence === undefined &&
+        typeof result.reason === 'string' && /^[a-z0-9_-]{1,80}$/.test(result.reason)) {
+      unavailable.add(source);
+    }
+    const observed = readEvidence(result, source);
     if (observed) {
       const previous = evidence.get(observed.evidenceId);
       if (previous && JSON.stringify(previous) !== JSON.stringify(observed)) {
@@ -88,7 +97,7 @@ export function collectEvidence(
       }
     }
   }
-  return { evidence: [...evidence.values()], unexpectedTool };
+  return { evidence: [...evidence.values()], unavailable, unexpectedTool };
 }
 
 export function readDecision(message: Record<string, unknown> | undefined): SupervisorResult['decision'] {

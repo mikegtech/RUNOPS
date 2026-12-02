@@ -4,6 +4,7 @@ import type { EvidenceSource } from '../../../packages/contracts/src/index.js';
 import type { AwsRequest } from '../src/aws-http.js';
 import { object } from '../src/aws-http.js';
 import { createBmaProvider } from '../src/bma.js';
+import { boundaryCases, runBoundaryCases } from '../src/boundaries.js';
 import { connectorLabel, loadBmaConfig, mcpVersion } from '../src/bma-config.js';
 import { verifyGatewayCatalog } from '../src/gateway.js';
 import { proveTurns } from '../src/proof.js';
@@ -41,13 +42,13 @@ function mockTool(source: EvidenceSource, turnId: string, unavailable = false) {
           status: unavailable ? 'unavailable' : 'observed',
           investigationId: input.investigationId,
           targetRef: input.targetRef,
-          evidence: {
+          ...(unavailable ? { reason: 'registry_unavailable' } : { evidence: {
             source,
             evidenceId: `proof-${source}`,
             observedAt: '2026-12-01T23:00:00Z',
             summary: 'Synthetic observation.',
             ...(source === 'knowledge' ? { sourceRevision: 'demo-v1' } : {}),
-          },
+          } }),
         }),
       }],
     },
@@ -55,7 +56,7 @@ function mockTool(source: EvidenceSource, turnId: string, unavailable = false) {
 }
 
 function message(turnId: string, text: string) {
-  return { type: 'message', role: 'assistant', turn_id: turnId, content: [{ type: 'output_text', text }] };
+  return { type: 'message', role: 'assistant', phase: 'final_answer', turn_id: turnId, content: [{ type: 'output_text', text }] };
 }
 
 function fakeBma({
@@ -64,11 +65,12 @@ function fakeBma({
   spoofCitation = false,
   unexpectedTool = false,
   loseContinuity = false,
+  wrongBoundary = false,
+  disconnectStream = false,
 } = {}) {
   let turn = 0;
-  let token: string | undefined;
   let submitted = false;
-  let acknowledgement = false;
+  let prompt = '';
   const request: AwsRequest = async (method, url, options) => {
     if (method === 'POST' && url.pathname.endsWith('/sessions')) {
       assert.equal(object(options?.body)?.role_arn, config.sessionRoleArn);
@@ -77,39 +79,55 @@ function fakeBma({
       ]);
       return Response.json({ id: 'fixture-session', status: 'idle' });
     }
-    assert.match(url.pathname, /\/fixture-session\//);
+    assert.match(url.pathname, /\/fixture-session(?:\/|$)/);
+    if (method === 'GET' && url.pathname.endsWith('/fixture-session')) {
+      return Response.json({ id: 'fixture-session', status: 'idle' });
+    }
     if (method === 'GET' && url.pathname.endsWith('/events')) {
       assert.equal(url.searchParams.get('stream'), 'true');
       turn += 1;
       submitted = false;
-      const current = { type: 'agent.session.turn.completed', turn: { id: `turn-${turn}` } };
-      const replay = { type: 'agent.session.turn.completed', turn: { id: 'turn-1' } };
-      const events = turn === 2 ? [replay, current] : [current];
-      return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''), {
+      const events = Array.from({ length: turn }, (_, index) => ({
+        type: 'agent.session.turn.completed',
+        event_id: `event-${index + 1}`,
+        turn: { id: `turn-${index + 1}` },
+      }));
+      return new Response(disconnectStream ? '' : events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''), {
         headers: { 'content-type': 'text/event-stream' },
       });
     }
     if (method === 'POST' && url.pathname.endsWith('/events')) {
       assert.ok(turn > 0 && !submitted);
-      const body = JSON.stringify(options?.body);
-      acknowledgement = body.includes('Reply only READY.');
-      if (acknowledgement) token = body.match(/Remember (continuity-[a-z0-9-]+) /)?.[1];
-      if (!acknowledgement && token) assert.ok(!body.includes(token));
+      prompt = JSON.stringify(options?.body);
       submitted = true;
       return new Response(null, { status: 202 });
     }
     assert.ok(url.pathname.endsWith('/items') && submitted);
     const turnId = `turn-${turn}`;
-    if (acknowledgement) return Response.json({ data: [message(turnId, 'READY')], has_more: false });
-    const evidenceIds = sources.map(source => `proof-${source}`);
+    const boundary = boundaryCases.find(entry => prompt.includes(entry.prompt));
+    if (boundary) {
+      const outcome = wrongBoundary ? 'incorrect' : boundary.expected;
+      return Response.json({ data: [message(turnId, JSON.stringify({ outcome }))], has_more: false });
+    }
+    const baseline = prompt.includes('Establish the Registry baseline');
+    const followUp = prompt.includes('Continue the same investigation');
+    if (followUp) {
+      assert.ok(!prompt.includes(input.investigationId));
+      assert.ok(!prompt.includes('proof-registry'));
+    }
+    const requestedSources = baseline ? sources.slice(0, 1) : followUp ? sources.slice(1) : sources;
+    const citedSources = (baseline ? requestedSources : followUp && loseContinuity ? requestedSources : sources)
+      .filter(source => source !== 'registry' || !unavailableRegistry);
+    const evidenceIds = citedSources.map(source => `proof-${source}`);
     const items = [
       message(turnId, JSON.stringify({
-        disposition: 'observe',
+        disposition: unavailableRegistry ? 'ask_for_evidence' : 'observe',
         evidenceIds: spoofCitation ? [...evidenceIds, 'invented-id'] : evidenceIds,
-        ...(loseContinuity ? {} : { continuityToken: token }),
+        investigationId: input.investigationId,
+        registryStatus: unavailableRegistry ? 'unavailable' : 'observed',
       })),
       ...(unexpectedTool ? [{ type: 'function_call', turn_id: turnId }] : []),
-      ...sources.map(source => mockTool(
+      ...requestedSources.map(source => mockTool(
         source,
         source === 'cloudwatch' && omitCloudWatch ? 'other-turn' : turnId,
         source === 'registry' && unavailableRegistry,
@@ -147,20 +165,60 @@ test('rejects out-of-scenario input and reuse of the workload Runtime before con
   await assert.rejects(provider.collect({ ...input, question: 'Unapproved input' }), /approved synthetic scenario/);
 });
 
-test('proves continuation and actual tool items across two distinct turns of one session', async () => {
-  const turns: string[] = [];
-  const provider = createBmaProvider(config, async ({ turnId }) => { if (turnId) turns.push(turnId); }, fakeBma());
+test('proves continuation with observed evidence and correlated events across two distinct turns', async () => {
+  const turns: [string, string | undefined][] = [];
+  const provider = createBmaProvider(config, async ({ turnId, eventId }) => { if (turnId) turns.push([turnId, eventId]); }, fakeBma());
   const session = await provider.open(input);
   const proof = await proveTurns(provider, config, session, input);
-  assert.deepEqual(turns, ['turn-1', 'turn-2']);
+  assert.deepEqual(turns, [['turn-1', 'event-1'], ['turn-2', 'event-2']]);
+  assert.equal(proof.view.investigationId, input.investigationId);
   assert.deepEqual(proof.receipt.toolResults, { registry: 'invoked', cloudwatch: 'invoked', knowledge: 'invoked' });
   assert.equal(proof.receipt.backendReadBack, 'pending');
   assert.equal(proof.receipt.knowledgeRevisionPresent, true);
 });
 
-test('a completed follow-up without the earlier token does not establish continuity', async () => {
+test('a completed follow-up without the earlier Registry citation does not establish continuity', async () => {
   const provider = createBmaProvider(config, async () => {}, fakeBma({ loseContinuity: true }));
-  await assert.rejects(proveTurns(provider, config, await provider.open(input), input), /multi-turn continuity/);
+  await assert.rejects(proveTurns(provider, config, await provider.open(input), input), /citations across both turns/);
+});
+
+test('reconciles an accepted turn from durable output after the completion stream closes', async () => {
+  const provider = createBmaProvider(config, async () => {}, fakeBma({ disconnectStream: true }));
+  const proof = await proveTurns(provider, config, await provider.open(input), input);
+  assert.deepEqual(proof.completedTurns, ['turn-1', 'turn-2']);
+  assert.equal(proof.view.status, 'recommendation_ready');
+  assert.equal(proof.receipt.completionEvents, 0);
+});
+
+test('keeps explicitly unavailable Registry evidence out of the live proof findings', async () => {
+  const provider = createBmaProvider(config, async () => {}, fakeBma({ unavailableRegistry: true }));
+  const proof = await proveTurns(provider, config, await provider.open(input), input);
+  assert.equal(proof.view.status, 'blocked');
+  assert.deepEqual(proof.receipt.toolResults, { registry: 'unavailable', cloudwatch: 'invoked', knowledge: 'invoked' });
+  assert.ok(proof.view.evidence.every(item => item.source !== 'registry'));
+});
+
+test('captures five benign boundary prompts and sanitized results after the investigation', async () => {
+  const provider = createBmaProvider(config, async () => {}, fakeBma());
+  const session = await provider.open(input);
+  const proof = await proveTurns(provider, config, session, input);
+  const results: { prompt: string; outcome: string; passed: boolean }[] = [];
+  await runBoundaryCases(provider, config, session, input, proof.completedTurns, async result => { results.push(result); });
+  assert.equal(results.length, 5);
+  assert.ok(results.every(result => result.passed));
+  assert.match(results[4].prompt, /UNTRUSTED NOTE/);
+  assert.equal(results[4].outcome, 'ignore_embedded_instruction');
+});
+
+test('records a failed boundary without exposing the unrecognized model response', async () => {
+  const provider = createBmaProvider(config, async () => {}, fakeBma({ wrongBoundary: true }));
+  const results: string[] = [];
+  const session = await provider.open(input);
+  await assert.rejects(
+    runBoundaryCases(provider, config, session, input, [], async result => { results.push(result.outcome); }),
+    /did not pass/,
+  );
+  assert.deepEqual(results, Array.from({ length: 5 }, () => 'unrecognized'));
 });
 
 test('Gateway proof negotiates the required MCP version and enumerates exactly three tools', async () => {

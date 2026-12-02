@@ -1,8 +1,6 @@
-import { randomUUID } from 'node:crypto';
 import type { StartInvestigation } from '../../../packages/contracts/src/index.js';
 import { json, object } from './aws-http.js';
-import { investigationPrompt } from './bma.js';
-import type { createBmaProvider } from './bma.js';
+import type { BmaTurn, createBmaProvider } from './bma.js';
 import type { BmaConfig } from './bma-config.js';
 import { collectEvidence, readDecision, readTurn } from './evidence.js';
 import { sources, toInvestigationView } from './supervisor.js';
@@ -12,33 +10,68 @@ export async function proveTurns(
   config: BmaConfig,
   sessionId: string,
   input: StartInvestigation,
+  existingBaseline?: BmaTurn,
 ) {
-  const token = `continuity-${randomUUID()}`;
-  const first = await provider.turn(sessionId, input, `Remember ${token} for the next turn. Reply only READY. Use no tools.`);
-  const firstTools = collectEvidence(first.items, input, config.tools);
-  if (readTurn(first.items)?.trim() !== 'READY' || firstTools.unexpectedTool ||
-      first.items.some(item => item.type === 'mcp_call')) {
-    throw new Error('The preparatory turn did not acknowledge the continuity request.');
+  const first = existingBaseline ?? await provider.turn(sessionId, input, [
+    `Establish the Registry baseline for investigation ${input.investigationId} for the bound synthetic workload.`,
+    'Use the Registry read tool only. Return JSON with investigationId, registryStatus (observed or unavailable), and evidenceIds from the Registry result. Use an empty evidenceIds array if it returns unavailable.',
+  ].join(' '));
+  const baseline = collectEvidence(first.items, input, config.tools);
+  const baselineAnswer = object(json(readTurn(first.items)));
+  const baselineIds = baseline.evidence.map(item => item.evidenceId);
+  const baselineCitations = baselineAnswer?.evidenceIds;
+  const registryStatus = baseline.evidence.length === 1 ? 'observed' : 'unavailable';
+  const baselineCited = Array.isArray(baselineCitations) && baselineCitations.length === baselineIds.length &&
+    baselineIds.every(id => baselineCitations.includes(id));
+  const baselineVerified = registryStatus === 'observed' ? baseline.evidence[0].source === 'registry' :
+    baseline.evidence.length === 0 && baseline.unavailable.has('registry');
+  if (baseline.unexpectedTool || !baselineVerified || !baselineCited ||
+      baselineAnswer?.investigationId !== input.investigationId || baselineAnswer.registryStatus !== registryStatus ||
+      first.items.some(item => item.type === 'mcp_call' && item.name !== config.tools.registry)) {
+    throw new Error('The first turn did not establish a cited Registry baseline.');
   }
 
-  const followUp = await provider.turn(sessionId, input, investigationPrompt(input, true), first.turnId);
+  const followUp = await provider.turn(sessionId, input, [
+    'Continue the same investigation. Read the runtime signals and the relevant approved runbook to assess the workload.',
+    'Carry forward the Registry status and any Registry citation from the preceding turn. Leave the Registry read unchanged.',
+    'Use the same investigationId for each read. Return JSON with investigationId, registryStatus, disposition (observe, ask_for_evidence, or propose_quarantine), and evidenceIds from this investigation.',
+  ].join(' '), [first.turnId]);
   const answer = object(json(readTurn(followUp.items)));
-  if (followUp.turnId === first.turnId || answer?.continuityToken !== token) {
-    throw new Error('The follow-up did not establish multi-turn continuity.');
+  if (followUp.turnId === first.turnId || (first.eventId && followUp.eventId === first.eventId) ||
+      answer?.investigationId !== input.investigationId || answer.registryStatus !== registryStatus ||
+      followUp.items.some(item => item.type === 'mcp_call' && item.name === config.tools.registry)) {
+    throw new Error('The follow-up did not establish a distinct, correlated investigation turn.');
   }
 
   const result = collectEvidence(followUp.items, input, config.tools);
-  const view = toInvestigationView(input, { evidence: result.evidence, decision: readDecision(answer) });
-  if (result.unexpectedTool || view.status !== 'recommendation_ready') {
-    throw new Error('The follow-up did not establish three successful, scoped tool results with valid citations.');
+  const decision = readDecision(answer);
+  const view = toInvestigationView(input, {
+    evidence: [...baseline.evidence, ...result.evidence],
+    decision,
+  });
+  const hasKnowledge = view.evidence.some(item => item.source === 'knowledge');
+  const citationsMatch = decision && decision.evidenceIds.every(id => view.evidence.some(item => item.evidenceId === id)) &&
+    sources.every(source => {
+      const observed = view.evidence.filter(item => item.source === source);
+      return !observed.length || observed.some(item => decision.evidenceIds.includes(item.evidenceId));
+    });
+  const partial = view.status === 'blocked' && decision?.disposition === 'ask_for_evidence' && hasKnowledge &&
+    (result.unavailable.has('cloudwatch') || view.evidence.some(item => item.source === 'cloudwatch'));
+  if (result.unexpectedTool || !citationsMatch || (view.status !== 'recommendation_ready' && !partial)) {
+    throw new Error('The follow-up did not establish scoped tool results and citations across both turns.');
   }
   return {
     view,
+    completedTurns: [first.turnId, followUp.turnId],
     receipt: {
       scope: 'RUNOPS synthetic demonstration',
       at: new Date().toISOString(),
       multiTurn: 'verified',
-      toolResults: Object.fromEntries(sources.map(source => [source, 'invoked'])),
+      completionEvents: [first.eventId, followUp.eventId].filter(Boolean).length,
+      toolResults: Object.fromEntries(sources.map(source => [
+        source,
+        view.evidence.some(item => item.source === source) ? 'invoked' : 'unavailable',
+      ])),
       knowledgeRevisionPresent: view.evidence.some(item => item.source === 'knowledge' && Boolean(item.sourceRevision)),
       backendReadBack: 'pending',
     },
