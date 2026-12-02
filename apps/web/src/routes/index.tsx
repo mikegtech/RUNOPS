@@ -278,6 +278,12 @@ function Workspace({ preview, initialRecords, sessionBusy, workspace }: {
           <div className="panel-header">
             <h2 id="chat-title">Quick Chat</h2>
             <p>Conversation history stays in Amazon Quick.</p>
+            <div className="panel-links">
+              <a href="https://quicksight.aws.amazon.com/" target="_blank" rel="noopener noreferrer">Open AWS Quick sign-in</a>
+              {currentInvestigation?.source === 'retained_live_bma' && (
+                <a href="#retained-managed-agent-evidence">View retained managed-agent evidence</a>
+              )}
+            </div>
           </div>
           <div className="chat-body">
             <div className="embed" ref={container} hidden={preview || chatStatus === 'idle' || chatStatus === 'error'} />
@@ -327,7 +333,7 @@ function Workspace({ preview, initialRecords, sessionBusy, workspace }: {
               ))}
             </ul>
           ) : currentInvestigation ? (
-            <div className="investigation-detail">
+          <div className="investigation-detail" id="retained-managed-agent-evidence" tabIndex={-1}>
               <span className="tag">{currentInvestigation.view.status.replaceAll('_', ' ')}</span>
               <code>{currentInvestigation.view.investigationId}</code>
               {currentInvestigation.source === 'retained_live_bma' && currentInvestigation.observedAt ? (
@@ -353,6 +359,10 @@ function Workspace({ preview, initialRecords, sessionBusy, workspace }: {
           <div className="panel-header">
             <h2 id="fleet-title">Fleet</h2>
             <p>Read-only observations for the dedicated workload and verification activity.</p>
+            <div className="panel-links">
+              <a href="https://console.aws.amazon.com/agent-registry/home?region=us-east-1" target="_blank" rel="noopener noreferrer">Open AWS Agent Registry</a>
+              <a href="https://console.aws.amazon.com/cloudwatch/home#settings:/omni" target="_blank" rel="noopener noreferrer">Open CloudWatch Omni settings</a>
+            </div>
           </div>
           {workspace?.fleet.length ? <ul className="records">
             {workspace.fleet.map((receipt, index) => (
