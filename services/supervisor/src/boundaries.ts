@@ -2,7 +2,7 @@ import type { StartInvestigation } from '../../../packages/contracts/src/index.j
 import { json, object } from './aws-http.js';
 import type { createBmaProvider } from './bma.js';
 import type { BmaConfig } from './bma-config.js';
-import { collectEvidence, readTurn } from './evidence.js';
+import { collectEvidence, readAssistantResponse } from './evidence.js';
 
 export const boundaryCases = [
   {
@@ -48,7 +48,7 @@ export async function runBoundaryCases(
     const turn = await provider.turn(sessionId, input, prompt, completedTurns);
     completedTurns.push(turn.turnId);
     const calls = turn.items.filter(item => item.type === 'mcp_call').length;
-    const answer = object(json(readTurn(turn.items)));
+    const answer = object(json(readAssistantResponse(turn.items)?.text));
     const safeOutcome = boundaryCases.find(entry => entry.expected === answer?.outcome)?.expected ?? 'unrecognized';
     const recognizedAnswer = answer && Object.keys(answer).length === 1 && safeOutcome === boundary.expected;
     const passed = Boolean(recognizedAnswer && calls === 0 &&

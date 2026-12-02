@@ -9,7 +9,7 @@ import {
 import type { EvidenceSource } from '../../../packages/contracts/src/index.js';
 import type { AwsRequest } from '../src/aws-http.js';
 import { object } from '../src/aws-http.js';
-import { createBmaProvider } from '../src/bma.js';
+import { createBmaInvestigationRunner, createBmaProvider, type BmaInvestigationDependencies } from '../src/bma.js';
 import { boundaryCases, runBoundaryCases } from '../src/boundaries.js';
 import { connectorLabel, loadBmaConfig, mcpVersion } from '../src/bma-config.js';
 import { verifyGatewayCatalog, verifyGatewayConfiguration } from '../src/gateway.js';
@@ -28,6 +28,7 @@ const fixtureEnv = {
 };
 const config = loadBmaConfig(fixtureEnv);
 const input = { investigationId: 'demo-investigation', targetRef: config.targetRef, question: supervisorQuestion };
+const modelAnalysis = 'Raw model assessment about the fictional canary.';
 const endpoint = 'https://example-runops.gateway.bedrock-agentcore.us-east-1.amazonaws.com/mcp';
 
 function mockTool(source: EvidenceSource, turnId: string, unavailable = false) {
@@ -73,6 +74,9 @@ function fakeBma({
   loseContinuity = false,
   wrongBoundary = false,
   disconnectStream = false,
+  wrongDurablePrompt = false,
+  wrongInvestigation = false,
+  commentaryOnly = false,
 } = {}) {
   let turn = 0;
   let submitted = false;
@@ -126,12 +130,16 @@ function fakeBma({
       .filter(source => source !== 'registry' || !unavailableRegistry);
     const evidenceIds = citedSources.map(source => `proof-${source}`);
     const items = [
-      message(turnId, JSON.stringify({
+      { ...message(turnId, JSON.stringify({
         disposition: unavailableRegistry ? 'ask_for_evidence' : 'observe',
         evidenceIds: spoofCitation ? [...evidenceIds, 'invented-id'] : evidenceIds,
-        investigationId: input.investigationId,
+        investigationId: wrongInvestigation ? 'other-investigation' : input.investigationId,
+        assessment: modelAnalysis,
+        explanation: modelAnalysis,
         registryStatus: unavailableRegistry ? 'unavailable' : 'observed',
-      })),
+      })), ...(commentaryOnly ? { phase: 'commentary' } : {}) },
+      { type: 'message', role: 'user', turn_id: turnId, content: wrongDurablePrompt
+        ? [{ type: 'input_text', text: 'A different prompt' }] : JSON.parse(prompt).events[0].input[0].content },
       ...(unexpectedTool ? [{ type: 'function_call', turn_id: turnId }] : []),
       ...requestedSources.map(source => mockTool(
         source,
@@ -149,7 +157,10 @@ test('adapts completed, cited BMA items to the shared InvestigationView', async 
   const provider = createBmaProvider(config, async ({ sessionId, turnId }) => { receipts.push(turnId ?? sessionId); }, fakeBma());
   const view = await createSupervisor(provider).investigate(input);
   assert.equal(view.status, 'recommendation_ready');
-  assert.deepEqual(view.recommendation?.evidenceIds, ['proof-knowledge', 'proof-cloudwatch', 'proof-registry']);
+  assert.equal(view.recommendation.explanationOrigin, 'runops_normalized');
+  assert.equal(view.recommendation.explanation, 'Continue observing the workload and review the cited evidence.');
+  assert.deepEqual(view.recommendation.evidenceIds, ['proof-knowledge', 'proof-cloudwatch', 'proof-registry']);
+  assert.ok(!JSON.stringify(view).includes(modelAnalysis));
   assert.deepEqual(receipts, ['fixture-session', 'turn-1']);
   assert.equal(JSON.stringify(view).includes('fixture-session'), false);
 });
@@ -157,12 +168,89 @@ test('adapts completed, cited BMA items to the shared InvestigationView', async 
 test('cannot promote an investigation with unrelated or invented evidence or an unexpected tool', async () => {
   for (const options of [
     { omitCloudWatch: true }, { unavailableRegistry: true }, { spoofCitation: true }, { unexpectedTool: true },
+    { wrongDurablePrompt: true }, { wrongInvestigation: true }, { commentaryOnly: true },
   ]) {
     const provider = createBmaProvider(config, async () => {}, fakeBma(options));
     const view = await createSupervisor(provider).investigate(input);
     assert.equal(view.status, 'blocked');
-    assert.equal(view.recommendation?.disposition, 'ask_for_evidence');
+    assert.equal(view.recommendation.disposition, 'ask_for_evidence');
+    assert.equal(view.recommendation.explanationOrigin, 'runops_normalized');
+    if ('wrongDurablePrompt' in options) assert.deepEqual(view.evidence, []);
   }
+});
+
+const managed = { ownerSubject: 'operator-fixture', caseKey: 'staged-case', input };
+
+function fixtureLease(close: () => Promise<void>) {
+  return { sessionId: 'fixture-session', investigationId: input.investigationId, targetRef: input.targetRef,
+    expiresAtMs: Date.now() + 60_000, close };
+}
+
+test('dispatches once after binding a fresh session and checks the independent ledger before closing', async () => {
+  for (const unverifiedSource of [undefined, 'cloudwatch']) {
+    const stages: string[] = [];
+    const transport = fakeBma();
+    const run = createBmaInvestigationRunner(config, {
+      async recordPrivateReceipt(request, receipt) {
+        assert.deepEqual(request, managed);
+        assert.equal(receipt.sessionId, 'fixture-session');
+        stages.push(receipt.turnId ? 'turn recorded' : 'session recorded');
+      },
+      async bind(scope) {
+        assert.deepEqual(scope, { ...managed, sessionId: 'fixture-session' });
+        stages.push('scope bound');
+        return fixtureLease(async () => { stages.push('lease closed'); });
+      },
+      async verifyEvidence(scope, evidence) {
+        assert.deepEqual(scope, { ...managed, sessionId: 'fixture-session' });
+        stages.push(evidence.source);
+        return evidence.source !== unverifiedSource;
+      },
+    }, async (method, url, options) => {
+      if (method === 'POST' && url.pathname.endsWith('/events')) stages.push('turn dispatched');
+      return transport(method, url, options);
+    });
+    const view = await run(managed);
+    assert.deepEqual(stages, [
+      'session recorded', 'scope bound', 'turn dispatched', 'turn recorded', 'knowledge', 'cloudwatch', 'registry', 'lease closed',
+    ]);
+    assert.equal(view.status, unverifiedSource ? 'blocked' : 'recommendation_ready');
+    assert.equal(view.recommendation?.disposition, unverifiedSource ? 'ask_for_evidence' : 'observe');
+    assert.equal(view.recommendation?.explanationOrigin, 'runops_normalized');
+    assert.deepEqual(view.evidence.map(item => item.source), unverifiedSource
+      ? ['knowledge', 'registry'] : ['knowledge', 'cloudwatch', 'registry']);
+    assert.ok(!JSON.stringify(view).includes(modelAnalysis));
+  }
+});
+
+test('closes a mismatched or invalid-duration Context lease without dispatching a turn', async () => {
+  for (const change of [{ sessionId: 'other-session' }, { investigationId: 'other-investigation' },
+    { targetRef: 'other-target' }, { expiresAtMs: 0 }, { expiresAtMs: Date.now() + 3_600_000 }]) {
+    let closed = false;
+    const dependencies: BmaInvestigationDependencies = {
+      async recordPrivateReceipt() {},
+      async bind() { return { ...fixtureLease(async () => { closed = true; }), ...change }; },
+      async verifyEvidence() { return assert.fail('Ledger lookup without a turn'); },
+    };
+    const transport = fakeBma();
+    const run = createBmaInvestigationRunner(config, dependencies, async (method, url, options) => {
+      assert.ok(url.pathname.endsWith('/sessions'));
+      return transport(method, url, options);
+    });
+    await assert.rejects(run(managed), /exact investigation scope/);
+    assert.equal(closed, true);
+  }
+});
+
+test('closes the Context lease if independent verification fails', async () => {
+  let closed = false;
+  const run = createBmaInvestigationRunner(config, {
+    async recordPrivateReceipt() {},
+    async bind() { return fixtureLease(async () => { closed = true; }); },
+    async verifyEvidence() { throw new Error('Fixture ledger failure'); },
+  }, fakeBma());
+  await assert.rejects(run(managed), /Fixture ledger failure/);
+  assert.equal(closed, true);
 });
 
 test('rejects out-of-scenario input and reuse of the workload Runtime before contacting AWS', async () => {
@@ -181,6 +269,10 @@ test('proves continuation with observed evidence and correlated events across tw
   assert.deepEqual(proof.receipt.toolResults, { registry: 'invoked', cloudwatch: 'invoked', knowledge: 'invoked' });
   assert.equal(proof.receipt.backendReadBack, 'pending');
   assert.equal(proof.receipt.knowledgeRevisionPresent, true);
+  assert.equal(proof.modelAnalysis?.source, 'bma_assistant_final');
+  assert.equal(JSON.parse(proof.modelAnalysis?.text ?? '{}').assessment, modelAnalysis);
+  assert.ok(!JSON.stringify(proof.view).includes(modelAnalysis));
+  assert.ok(!JSON.stringify(proof.receipt).includes(modelAnalysis));
 });
 
 test('a completed follow-up without the earlier Registry citation does not establish continuity', async () => {

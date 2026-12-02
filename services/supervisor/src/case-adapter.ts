@@ -1,5 +1,6 @@
 import type { InvestigationView, StartInvestigation } from '../../../packages/contracts/src/index.js';
 import { supervisorQuestion, toInvestigationView } from './supervisor.js';
+import type { NormalizedInvestigationView } from './supervisor.js';
 
 export interface RetainedSupervisorCase {
   ownerSubject: string;
@@ -14,30 +15,18 @@ export interface RetainedSupervisorCase {
 
 export type SupervisorCaseEnvelope = {
   caseKey: string;
-  view: InvestigationView;
+  view: NormalizedInvestigationView;
 } & (
   | { source: 'retained_live_bma'; observedAt: string }
   | { source: 'unavailable'; observedAt: null; unavailableReason: 'proof_unavailable' | 'proof_unverified' }
 );
 
-function projectView(view: InvestigationView): InvestigationView {
-  const { investigationId, targetRef, status, recommendation } = view;
-  return {
-    investigationId,
-    targetRef,
-    status,
-    evidence: view.evidence.map(({ evidenceId, source, observedAt, summary, sourceRevision }) => ({
-      evidenceId, source, observedAt, summary, ...(sourceRevision === undefined ? {} : { sourceRevision }),
-    })),
-    ...(recommendation ? {
-      recommendation: {
-        investigationId: recommendation.investigationId,
-        disposition: recommendation.disposition,
-        explanation: recommendation.explanation,
-        evidenceIds: [...recommendation.evidenceIds],
-      },
-    } : {}),
-  };
+function projectView(input: StartInvestigation, view: InvestigationView): NormalizedInvestigationView {
+  const evidence = view.evidence.map(({ evidenceId, source, observedAt, summary, sourceRevision }) => ({
+    evidenceId, source, observedAt, summary, ...(sourceRevision === undefined ? {} : { sourceRevision }),
+  }));
+  const recommendation = view.status === 'recommendation_ready' ? view.recommendation : undefined;
+  return toInvestigationView(input, { evidence, decision: recommendation });
 }
 
 export function createSupervisorCaseReader(
@@ -54,7 +43,7 @@ export function createSupervisorCaseReader(
         proof.view.investigationId === investigationId && proof.view.targetRef === record.input.targetRef &&
         (proof.view.status === 'recommendation_ready' || proof.view.status === 'blocked') &&
         (!proof.view.recommendation || proof.view.recommendation.investigationId === investigationId)) {
-      return { caseKey, view: projectView(proof.view), source: 'retained_live_bma', observedAt: proof.observedAt };
+      return { caseKey, view: projectView(record.input, proof.view), source: 'retained_live_bma', observedAt: proof.observedAt };
     }
 
     return {

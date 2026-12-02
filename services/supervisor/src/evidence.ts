@@ -6,14 +6,21 @@ import type { SupervisorResult } from './supervisor.js';
 
 const dispositions = ['observe', 'ask_for_evidence', 'propose_quarantine'] as const;
 
-export function readTurn(items: Record<string, unknown>[]) {
-  const final = items.findLast(item => item.type === 'message' && item.role === 'assistant');
+export interface BmaAssistantResponse {
+  source: 'bma_assistant_final';
+  text: string;
+}
+
+export function readAssistantResponse(items: Record<string, unknown>[]): BmaAssistantResponse | undefined {
+  const final = items.findLast(item =>
+    item.type === 'message' && item.role === 'assistant' && item.phase === 'final_answer');
   if (!Array.isArray(final?.content)) return undefined;
-  return final.content
+  const text = final.content
     .map(object)
     .filter(part => part?.type === 'output_text' && typeof part.text === 'string')
     .map(part => part?.text)
     .join('');
+  if (text.trim()) return { source: 'bma_assistant_final', text };
 }
 
 function readToolOutput(output: unknown) {

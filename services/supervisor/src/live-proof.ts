@@ -72,6 +72,7 @@ async function main() {
     investigationId: input.investigationId,
     findings: proof.view.evidence,
     recommendation: proof.view.recommendation,
+    modelAnalysis: proof.modelAnalysis,
   }), persist);
   await runBoundaryCases(provider, config, sessionId, input, proof.completedTurns, async result => {
     await writeFile(`${prefix}-boundary-${result.name}.json`, JSON.stringify(result), persist);

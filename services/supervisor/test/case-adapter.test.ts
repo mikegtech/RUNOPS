@@ -18,7 +18,7 @@ const view = {
   recommendation: {
     investigationId: input.investigationId,
     disposition: 'ask_for_evidence',
-    explanation: 'Gather missing evidence.',
+    explanation: 'private-raw-model-analysis',
     evidenceIds: ['known-doc'],
   },
   providerSessionId: 'private-session-id',
@@ -30,6 +30,8 @@ test('publishes a ledger-verified case only to the bound operator and case refer
   assert.equal(result?.source, 'retained_live_bma');
   assert.equal(result?.observedAt, observedAt);
   assert.equal(result?.view.status, 'blocked');
+  assert.equal(result?.view.recommendation.explanationOrigin, 'runops_normalized');
+  assert.equal(result?.view.recommendation.explanation, 'Evidence unavailable from registry, cloudwatch.');
   assert.ok(!JSON.stringify(result).includes('private-'));
   assert.equal(await get('operator-b', base.caseKey, input.investigationId), undefined);
   assert.equal(await get(base.ownerSubject, 'error', input.investigationId), undefined);

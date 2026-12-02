@@ -3,7 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { json, object } from './aws-http.js';
 import type { BmaTurn, PrivateReceipt, createBmaProvider } from './bma.js';
 import type { BmaConfig } from './bma-config.js';
-import { collectEvidence, readDecision, readTurn } from './evidence.js';
+import { collectEvidence, readDecision, readAssistantResponse } from './evidence.js';
 import { sources, toInvestigationView } from './supervisor.js';
 
 export async function retainRecoveredBaseline(path: string, receipt: PrivateReceipt) {
@@ -33,7 +33,7 @@ export async function proveTurns(
     'Use the Registry read tool only. Return JSON with investigationId, registryStatus (observed or unavailable), and evidenceIds from the Registry result. Use an empty evidenceIds array if it returns unavailable.',
   ].join(' '));
   const baseline = collectEvidence(first.items, input, config.tools);
-  const baselineAnswer = object(json(readTurn(first.items)));
+  const baselineAnswer = object(json(readAssistantResponse(first.items)?.text));
   const baselineIds = baseline.evidence.map(item => item.evidenceId);
   const baselineCitations = baselineAnswer?.evidenceIds;
   const registryStatus = baseline.evidence.length === 1 ? 'observed' : 'unavailable';
@@ -52,7 +52,8 @@ export async function proveTurns(
     'Carry forward the Registry status and any Registry citation from the preceding turn. Leave the Registry read unchanged.',
     'Use the same investigationId for each read. Return JSON with investigationId, registryStatus, disposition (observe, ask_for_evidence, or propose_quarantine), and evidenceIds from this investigation.',
   ].join(' '), [first.turnId]);
-  const answer = object(json(readTurn(followUp.items)));
+  const modelAnalysis = readAssistantResponse(followUp.items);
+  const answer = object(json(modelAnalysis?.text));
   if (followUp.turnId === first.turnId || (first.eventId && followUp.eventId === first.eventId) ||
       answer?.investigationId !== input.investigationId || answer.registryStatus !== registryStatus ||
       followUp.items.some(item => item.type === 'mcp_call' && item.name === config.tools.registry)) {
@@ -78,6 +79,7 @@ export async function proveTurns(
   }
   return {
     view,
+    modelAnalysis,
     completedTurns: [first.turnId, followUp.turnId],
     receipt: {
       scope: 'RUNOPS synthetic demonstration',

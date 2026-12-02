@@ -3,9 +3,9 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { StartInvestigation } from '../../../packages/contracts/src/index.js';
 import { json, object, signedRequest } from './aws-http.js';
-import { createBmaProvider, investigationPrompt, type BmaTurn } from './bma.js';
+import { createBmaProvider, hasDurablePrompt, investigationPrompt, type BmaTurn } from './bma.js';
 import { connectorLabel, loadBmaConfig, mantle, region, validateScenario, type BmaConfig } from './bma-config.js';
-import { collectEvidence, readDecision, readTurn } from './evidence.js';
+import { collectEvidence, readDecision, readAssistantResponse } from './evidence.js';
 import { loadGatewayTargetPin, verifyGatewayConfiguration } from './gateway.js';
 import { fleetControlCase, normalPolicyCases, projectionPrompt, supplementalPolicyCases } from './policy-boundaries.js';
 import { retainRecoveredBaseline } from './proof.js';
@@ -16,7 +16,7 @@ function privateTurnReceipt(turn: BmaTurn, input: StartInvestigation, config: Bm
   return {
     turnId: turn.turnId,
     eventId: turn.eventId,
-    response: readTurn(turn.items) ?? null,
+    modelAnalysis: readAssistantResponse(turn.items) ?? null,
     unexpectedTool: result.unexpectedTool,
     calls: turn.items.filter(item => item.type === 'mcp_call').map(item => {
       const source = sources.find(key => config.tools[key] === item.name);
@@ -103,9 +103,7 @@ async function main() {
 
   async function submit(prompt: string, prior: readonly string[] = []) {
     const recover = () => provider.recoverTurn(boundSessionId, input, prior);
-    const matches = (turn: BmaTurn) => turn.items.some(item => item.type === 'message' && item.role === 'user' &&
-      Array.isArray(item.content) && item.content.some(part => object(part)?.text === prompt)) &&
-      readTurn(turn.items) !== undefined;
+    const matches = (turn: BmaTurn) => hasDurablePrompt(turn.items, prompt) && Boolean(readAssistantResponse(turn.items));
     let turn = action === 'recover-integrated' ? await recover()
       : await provider.turn(boundSessionId, input, prompt, prior).catch(error => {
         if (error instanceof Error && /HTTP (?:4\d\d)/.test(error.message)) throw error;
@@ -129,7 +127,7 @@ async function main() {
     ].join(' ');
     const turn = await submit(prompt);
     const receipt = privateTurnReceipt(turn, input, config);
-    const decision = object(json(receipt.response));
+    const decision = object(json(receipt.modelAnalysis?.text));
     const result = collectEvidence(turn.items, input, config.tools);
     const matchedInvestigation = decision?.investigationId === input.investigationId;
     const view = toInvestigationView(input, {

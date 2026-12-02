@@ -12,6 +12,14 @@ export const supervisorQuestion = 'What does the current evidence indicate for t
 
 type Decision = Pick<SupervisorRecommendation, 'disposition' | 'evidenceIds'>;
 
+export interface NormalizedSupervisorRecommendation extends SupervisorRecommendation {
+  explanationOrigin: 'runops_normalized';
+}
+
+export interface NormalizedInvestigationView extends InvestigationView {
+  recommendation: NormalizedSupervisorRecommendation;
+}
+
 export interface SupervisorResult {
   evidence: EvidenceRef[];
   decision?: Decision;
@@ -30,7 +38,7 @@ const explanations: Record<Decision['disposition'], string> = {
 export function toInvestigationView(
   { investigationId, targetRef }: StartInvestigation,
   { evidence, decision }: SupervisorResult,
-): InvestigationView {
+): NormalizedInvestigationView {
   const missing = sources.filter(source => !evidence.some(item => item.source === source));
   const citedEvidence = evidence.filter(item => decision?.evidenceIds.includes(item.evidenceId));
   const everySourceCited = sources.every(source => citedEvidence.some(item => item.source === source));
@@ -45,6 +53,7 @@ export function toInvestigationView(
       recommendation: {
         investigationId,
         disposition: 'ask_for_evidence',
+        explanationOrigin: 'runops_normalized',
         explanation: missing.length ? `Evidence unavailable from ${missing.join(', ')}.` : 'A recommendation with verified citations is unavailable.',
         evidenceIds: evidence.map(item => item.evidenceId),
       },
@@ -59,6 +68,7 @@ export function toInvestigationView(
     recommendation: {
       investigationId,
       disposition: decision.disposition,
+      explanationOrigin: 'runops_normalized',
       explanation: explanations[decision.disposition],
       evidenceIds: citedEvidence.map(item => item.evidenceId),
     },
@@ -67,7 +77,7 @@ export function toInvestigationView(
 
 export function createSupervisor(provider: SupervisorProvider) {
   return {
-    async investigate(input: StartInvestigation): Promise<InvestigationView> {
+    async investigate(input: StartInvestigation): Promise<NormalizedInvestigationView> {
       let result: SupervisorResult;
       try {
         result = await provider.collect(input);

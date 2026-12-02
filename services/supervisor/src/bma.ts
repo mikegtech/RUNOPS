@@ -1,13 +1,17 @@
-import type { StartInvestigation } from '../../../packages/contracts/src/index.js';
+import type {
+  EvidenceRef, ManagedInvestigationRequest, ManagedInvestigationRunner, StartInvestigation,
+} from '../../../packages/contracts/src/index.js';
 import { setTimeout } from 'node:timers/promises';
 import { eventStream, json, object, signedRequest } from './aws-http.js';
 import type { AwsRequest } from './aws-http.js';
 import { mantle, region, sessionDefinition, validateScenario } from './bma-config.js';
 import type { BmaConfig } from './bma-config.js';
-import { collectEvidence, readDecision, readTurn } from './evidence.js';
+import { collectEvidence, readDecision, readAssistantResponse } from './evidence.js';
+import { toInvestigationView } from './supervisor.js';
 import type { SupervisorProvider, SupervisorResult } from './supervisor.js';
 
 const sessions = new URL('/openai/v1/agents/sessions', mantle);
+const maxContextLeaseMs = 10 * 60_000;
 
 export type PrivateReceipt = {
   investigationId: string;
@@ -128,16 +132,85 @@ export function createBmaProvider(
     return { turnId, eventId, items: (await readItems(sessionId)).filter(item => item.turn_id === turnId) };
   }
 
+  // The server installs the Context binding for this session before dispatch.
+  async function collectInSession(sessionId: string, input: StartInvestigation): Promise<SupervisorResult> {
+    validateScenario(input, config);
+    const prompt = `${investigationPrompt(input)} Also include investigationId in that JSON object.`;
+    const resolved = await turn(sessionId, input, prompt);
+    if (!hasDurablePrompt(resolved.items, prompt)) {
+      throw new Error('The durable BMA user item did not match the scoped investigation prompt.');
+    }
+
+    const result = collectEvidence(resolved.items, input, config.tools);
+    if (result.unexpectedTool) throw new Error('The BMA investigation used an unexpected capability.');
+    const decision = object(json(readAssistantResponse(resolved.items)?.text));
+    return {
+      evidence: result.evidence,
+      decision: decision?.investigationId === input.investigationId ? readDecision(decision) : undefined,
+    };
+  }
+
   const provider: SupervisorProvider = {
-    async collect(input): Promise<SupervisorResult> {
-      const resolved = await turn(await open(input), input, investigationPrompt(input));
-      const result = collectEvidence(resolved.items, input, config.tools);
-      if (result.unexpectedTool) return { evidence: [] };
-      const message = object(json(readTurn(resolved.items)));
-      return { evidence: result.evidence, decision: readDecision(message) };
+    async collect(input) {
+      return collectInSession(await open(input), input);
     },
   };
-  return { ...provider, open, turn, recoverTurn };
+  return { ...provider, open, collectInSession, turn, recoverTurn };
+}
+
+type BmaSessionScope = ManagedInvestigationRequest & { sessionId: string };
+
+type BmaContextLease = {
+  sessionId: string;
+  investigationId: string;
+  targetRef: string;
+  expiresAtMs: number;
+  close(): Promise<void>;
+};
+
+export interface BmaInvestigationDependencies {
+  recordPrivateReceipt(request: ManagedInvestigationRequest, receipt: PrivateReceipt): Promise<void>;
+  bind(scope: BmaSessionScope): Promise<BmaContextLease>;
+  verifyEvidence(scope: BmaSessionScope, evidence: EvidenceRef): Promise<boolean>;
+}
+
+export function createBmaInvestigationRunner(
+  config: BmaConfig,
+  dependencies: BmaInvestigationDependencies,
+  awsRequest?: AwsRequest,
+): ManagedInvestigationRunner {
+  return async request => {
+    const { ownerSubject, caseKey, input } = request;
+    if (!ownerSubject || !caseKey) throw new Error('The investigator owner and staged case are required.');
+    const provider = createBmaProvider(config, receipt => dependencies.recordPrivateReceipt(request, receipt), awsRequest);
+    const sessionId = await provider.open(input);
+    const scope = { ...request, sessionId };
+    const lease = await dependencies.bind(scope);
+    try {
+      const remaining = lease.expiresAtMs - Date.now();
+      if (lease.sessionId !== sessionId || lease.investigationId !== input.investigationId || lease.targetRef !== input.targetRef ||
+          !Number.isFinite(remaining) || remaining <= 0 || remaining > maxContextLeaseMs) {
+        throw new Error('The verified Context lease must match the fresh session and exact investigation scope.');
+      }
+      const collected = await provider.collectInSession(sessionId, input);
+      const evidence: EvidenceRef[] = [];
+      for (const candidate of collected.evidence) {
+        if (await dependencies.verifyEvidence(scope, candidate)) evidence.push(candidate);
+      }
+      return toInvestigationView(input, {
+        evidence,
+        decision: evidence.length === collected.evidence.length ? collected.decision : undefined,
+      });
+    } finally {
+      await lease.close();
+    }
+  };
+}
+
+export function hasDurablePrompt(items: BmaTurn['items'], prompt: string): boolean {
+  const messages = items.filter(item => item.type === 'message' && item.role === 'user');
+  const content = messages[0]?.content;
+  return messages.length === 1 && Array.isArray(content) && content.length === 1 && object(content[0])?.text === prompt;
 }
 
 export function investigationPrompt({ question, investigationId }: StartInvestigation): string {
