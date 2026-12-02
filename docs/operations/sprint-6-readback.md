@@ -24,7 +24,7 @@ The Omni domain and lab space were active. The owner opened the signed-in Omni h
 
 ## Coding Agent Insights
 
-The prior independent CloudWatch query matched six token series from the single filtered Codex trial. The measurements carried synthetic counts and the trial made zero paid model calls. The native Coding Agent Insights dashboard and a real opted-in session have yet to be verified. [Recorded telemetry trial](sprint3-evidence.md#codex-metrics-verification-and-rollout) · [AWS Coding Agent Insights guide](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/coding-agents-insights.html).
+The prior independent CloudWatch query matched six token series from the single filtered Codex trial. On December 2, the owner’s signed-in native Codex dashboard and CloudWatch Query Studio both displayed 8 total tokens. The dashboard’s token-type chart showed 5 input and 3 output tokens, matching the independently reviewed export. The export contained token histograms labeled only with model, token type, service name, and an opaque trial label. The trial used synthetic counts and made zero paid model calls. The owner’s view showed no values for API Requests, Active Users, and Conversation Turns. A real opted-in session remains pending. [Recorded telemetry trial](sprint3-evidence.md#codex-metrics-verification-and-rollout) · [AWS Coding Agent Insights guide](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/coding-agents-insights.html).
 
 ## IAM and native controls
 
