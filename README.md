@@ -25,7 +25,7 @@ These screenshots show the deployed V1.1 public showcase at desktop and 390-pixe
 
 ![RUNOPS architecture showing an isolated public simulation, scoped managed-agent reads and evidence verification, and a separate human approval boundary](docs/assets/runops-v1-1/architecture.png)
 
-CloudFront serves the public showcase from private S3. In the separate recorded AWS lab, the Run Team Supervisor used Amazon Bedrock Managed Agents with `openai.gpt-5.6-luna`. An owner-bound case limited the agent to Registry, CloudWatch metrics, and approved runbook reads through AgentCore Gateway. RUNOPS verifies the evidence references before presenting a recommendation.
+CloudFront serves the public showcase from private S3. In the separate recorded AWS lab, the Run Team Supervisor used Amazon Bedrock Managed Agents with `openai.gpt-5.6-luna`. An owner-bound case limited the agent to Registry, recorded runtime probe evidence, and approved runbooks through AgentCore Gateway. RUNOPS verifies the evidence references before presenting a recommendation.
 
 Control authority sits in a separate deterministic service. Local tests cover exact plans, expiring single-use approvals, and independent read-back. Live Registry quarantine and reinstatement remain disabled. [Integration contract](docs/integration-contract.md) · [Governance policy](policies/governance.md)
 
