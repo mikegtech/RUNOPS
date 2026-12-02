@@ -87,13 +87,13 @@ function signIn(accessCode: unknown, isPreview: boolean, origin: URL) {
   }
 }
 
-async function sessionView(operator?: Operator): Promise<SessionView> {
+async function sessionView(operator?: Operator, request?: Request): Promise<SessionView> {
   if (!operator) return { signedIn: false, preview: previewEnabled(allowedOrigin()) }
   return {
     signedIn: true,
     preview: operator.preview,
     investigations: operator.preview ? reservations.get(operator.owner) ?? [] : [],
-    workspace: !operator.preview ? await operatorWorkspace(operator.owner) : undefined,
+    workspace: !operator.preview && request ? await operatorWorkspace(operator.owner, new URL(request.url).origin) : undefined,
   }
 }
 
@@ -140,7 +140,7 @@ async function getQuickEmbed(quickUserArn: string, origin: URL): Promise<EmbedRe
 
 export async function readExperience(request: Request) {
   const current = currentSession(request)
-  const view = await sessionView(current?.operator)
+  const view = await sessionView(current?.operator, request)
   return reply(current && !currentSession(request) ? await sessionView() : view)
 }
 
@@ -163,7 +163,7 @@ export async function updateExperience(request: Request) {
     const operator = { ...identity, expiresAt: Date.now() + sessionSeconds * 1000 }
     const token = randomBytes(32).toString('hex')
     sessions.set(token, operator)
-    return reply(await sessionView(operator), 200, cookieValue(token, sessionSeconds, origin))
+    return reply(await sessionView(operator, request), 200, cookieValue(token, sessionSeconds, origin))
   }
 
   if (!current) return reply({ error: 'Sign in to continue.' }, 401)
@@ -183,7 +183,7 @@ export async function updateExperience(request: Request) {
     }
     case 'prompt': {
       if (operator.preview) return reply({ error: 'The local preview stays in RUNOPS.' }, 409)
-      const workspace = await operatorWorkspace(operator.owner)
+      const workspace = await operatorWorkspace(operator.owner, new URL(request.url).origin)
       if (!currentSession(request)) return reply({ error: 'Sign in to continue.' }, 401)
       if (!workspace?.stagedPrompt) return reply({ error: 'No authorized case is staged.' }, 409)
       return reply(workspace.stagedPrompt)

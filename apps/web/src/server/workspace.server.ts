@@ -24,6 +24,7 @@ export interface QuickBinding {
 interface WorkspaceConfig {
   ownerQuickUserArn: string
   ownerSubject?: string
+  localReadOnlyPreview?: { ownerRef: string; origin: string }
   caseKey: string
   boundCase: StartInvestigation
   startUntil: number
@@ -109,9 +110,18 @@ export async function loadWorkspace(): Promise<WorkspaceConfig | undefined> {
     const oauth = oauthBinding(config.oauth)
     const ownerSubject = typeof config.ownerSubject === 'string' && subjectPattern.test(config.ownerSubject)
       ? config.ownerSubject : undefined
+    let localReadOnlyPreview: WorkspaceConfig['localReadOnlyPreview']
+    if (config.localPreviewOwnerRef !== undefined) {
+      const origin = process.env.RUNOPS_QUICK_ALLOWED_ORIGIN
+      if (!origin || !/^http:\/\/localhost(?::[0-9]{1,5})?$/.test(origin)
+        || typeof config.localPreviewOwnerRef !== 'string' || !subjectPattern.test(config.localPreviewOwnerRef)
+        || config.ownerSubject !== undefined || config.oauth !== undefined || config.transportVerified !== false) return
+      localReadOnlyPreview = { ownerRef: config.localPreviewOwnerRef, origin }
+    }
     return {
       ownerQuickUserArn: config.ownerQuickUserArn,
       ownerSubject,
+      localReadOnlyPreview,
       caseKey: bound.key,
       boundCase: { investigationId: bound.investigationId, targetRef: bound.targetRef, question: approvedQuestion },
       startUntil: Date.parse(bound.startUntil),
@@ -168,7 +178,8 @@ function scopedProjection(value: unknown, input: StartInvestigation): Investigat
 type Investigation = NonNullable<WorkspaceView['investigation']>
 
 async function readCase(config: WorkspaceConfig): Promise<Investigation | undefined> {
-  const { ownerSubject, caseReaderModule, caseReceiptFile } = config
+  const { caseReaderModule, caseReceiptFile } = config
+  const ownerSubject = config.localReadOnlyPreview?.ownerRef ?? config.ownerSubject
   if (!ownerSubject || !caseReaderModule || !caseReceiptFile) return
   try {
     const adapter = await import(/* @vite-ignore */ pathToFileURL(caseReaderModule).href)
@@ -246,12 +257,14 @@ export function canStart(config: WorkspaceConfig) {
     && config.startUntil > Date.now())
 }
 
-export async function operatorWorkspace(ownerQuickUserArn: string): Promise<WorkspaceView | undefined> {
+export async function operatorWorkspace(ownerQuickUserArn: string, requestOrigin?: string): Promise<WorkspaceView | undefined> {
   const config = await loadWorkspace()
   if (!config || config.ownerQuickUserArn !== ownerQuickUserArn) return
+  if (config.localReadOnlyPreview && requestOrigin !== config.localReadOnlyPreview.origin) return
   const [fleet, investigation] = await Promise.all([readFleet(config), readCase(config)])
   return {
     fleet,
+    localReadOnlyPreview: config.localReadOnlyPreview ? true : undefined,
     investigation,
     stagedPrompt: investigation && canStart(config)
       ? { investigationId: config.boundCase.investigationId, question: approvedQuestion } : undefined,

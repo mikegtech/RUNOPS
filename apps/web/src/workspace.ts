@@ -19,6 +19,7 @@ export type FleetReceipt = WorkloadReceipt | CodingAgentReceipt
 
 export interface WorkspaceView {
   fleet: FleetReceipt[]
+  localReadOnlyPreview?: true
   investigation?: {
     view: Omit<InvestigationView, 'targetRef'>
     source: 'retained_live_bma' | 'unavailable'

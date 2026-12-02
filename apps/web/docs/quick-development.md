@@ -62,7 +62,8 @@ Set `RUNOPS_WORKSPACE_FILE` to an owner-only JSON file with mode `0600`. The wor
 | Field | Purpose |
 |---|---|
 | `ownerQuickUserArn` | Exact registered Quick user for the native operator session |
-| `ownerSubject` | Approved immutable Cognito subject. Required for investigation access |
+| `ownerSubject` | Approved immutable Cognito subject for the OAuth-linked investigation view |
+| `localPreviewOwnerRef` | Optional opaque application-only reference for a retained case on the exact configured HTTP localhost origin. This mode requires the approved Quick user mapping, an absent `ownerSubject` and `oauth`, and `transportVerified=false` |
 | `case` | `key`, `investigationId`, `targetRef`, and ISO timestamp `startUntil` |
 | `caseReaderModule` | Absolute path to the trusted compiled Supervisor `case-adapter` module |
 | `caseReceiptFile` | Mode-`0600` retained Supervisor staging envelope for that owner and case |

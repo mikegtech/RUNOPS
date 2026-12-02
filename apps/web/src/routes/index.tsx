@@ -271,7 +271,7 @@ function Workspace({ preview, initialRecords, sessionBusy, workspace }: {
         {(['Chat', 'Fleet', 'Investigation'] as const).map((view) => (
           <button key={view} className="quiet" type="button" aria-pressed={screen === view} onClick={() => setScreen(view)}>{view}</button>
         ))}
-        <span className="tag">{preview ? 'Synthetic preview' : 'Read-only operations'}</span>
+        <span className="tag">{preview ? 'Synthetic preview' : workspace?.localReadOnlyPreview ? 'Local read-only preview' : 'Read-only operations'}</span>
       </nav>
       <div className={screen === 'Chat' ? 'workspace' : undefined} hidden={screen === 'Fleet'}>
         <section className="panel chat" aria-labelledby="chat-title" hidden={screen !== 'Chat'}>
