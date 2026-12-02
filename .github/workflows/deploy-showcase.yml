@@ -159,6 +159,8 @@ jobs:
 
   verify-public:
     needs: deploy
+    # A normal publish skips the optional rollback authorization job.
+    if: ${{ !cancelled() && needs.deploy.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
