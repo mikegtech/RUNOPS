@@ -27,9 +27,12 @@ function check(integration: IntegrationId, id: string, capability: string, data:
 const capabilityChecks: Qualification[] = [
   check('quick', 'quick-embed', 'Registered-user embed issuance and frame render', {
     state: 'Recorded evidence', scope: 'Authorized Quick operator lab', summary: 'The embed URL was issued and a frame was visible. Content readiness, a completed SDK response, OAuth and managed tool execution are separate outcomes.',
-  }, 'Quick embedding development and verification', references.quick),
+  }, 'Quick development guide and reported operator embed check', references.quick),
   check('quick', 'quick-native-mcp', 'Native OAuth and fresh Quick-to-BMA tool execution', {
-    state: 'Configured but not verified', scope: 'Private RUNOPS operator integration', summary: 'Application broker and readiness gates are implemented. Native OAuth and a fresh end-to-end managed investigation remain unqualified.',
+    state: 'Integration unavailable', scope: 'Private native Quick and managed investigation chain', summary: 'Native owner OAuth binding and the trusted Context activation required for a fresh managed session are pending.',
+  }, 'Quick development and verification', references.quick),
+  check('quick', 'quick-local-broker', 'Local investigation broker and preflight', {
+    state: 'Recorded evidence', scope: 'Offline broker tests and dedicated connector preflight', summary: 'The local broker and readiness gates were verified in fixtures. Gateway and Cognito preflight did not establish native owner transport.',
   }, 'Quick development and verification', references.quick),
   check('bma', 'bma-direct-sprint3', 'Scoped managed investigation and independent evidence check', {
     state: 'Recorded evidence', scope: 'Sprint 3 dedicated Supervisor lab', summary: 'A direct openai.gpt-5.6-luna session used the scoped read tools. Independently checked healthy and deliberate caller-error cases supported gathering more evidence.',

@@ -20,10 +20,26 @@ const normalized = {
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 const heading = (page, name) => page.getByRole('heading', { name, level: 1, exact: true })
 
-async function startFixture({ holdEmbed = false, mismatchedScope } = {}) {
+async function startFixture({ holdEmbed = false, mismatchedScope, notification, lockUnavailable = false, holdSdkAck = false } = {}) {
   const browserContext = await browser.newContext({ viewport: { width: 1280, height: 800 }, serviceWorkers: 'block' })
+  await browserContext.addInitScript(({ notification, lockUnavailable }) => {
+    if (lockUnavailable) Object.defineProperty(navigator, 'locks', { value: undefined })
+    const setItem = Storage.prototype.setItem
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'runops.operator-session-invalidation') {
+        if (notification === 'blocked') throw new DOMException('Storage notifications disabled', 'SecurityError')
+        if (notification === 'delayed') {
+          window.flushFixtureNotification = () => setItem.call(this, key, value)
+          return
+        }
+      }
+      return setItem.call(this, key, value)
+    }
+  }, { notification, lockUnavailable })
   const page = await browserContext.newPage()
   let secondary
+  let scopeChecks = 0
+  let signIns = 0
   let session = { signedIn: true, preview: false, learningScope: firstScope, investigations: [], workspace: {
     fleet: [], investigation: normalized, stagedPrompt: staged,
   } }
@@ -54,6 +70,9 @@ async function startFixture({ holdEmbed = false, mismatchedScope } = {}) {
           return { async sendPrompt(prompt) {
             window.fixtureQuick.sends++;
             window.fixtureQuick.lastPrompt = prompt;
+            if (${holdSdkAck}) return new Promise(resolve => {
+              window.fixtureQuick.acknowledge = () => resolve({ success: true });
+            });
             return { success: true };
           } };
         } };
@@ -68,16 +87,20 @@ async function startFixture({ holdEmbed = false, mismatchedScope } = {}) {
     }
     const body = request.postDataJSON()
     if (body.action === 'sign-in' && request.frame().page() === secondary) {
+      signIns++
       session = { ...session, learningScope: secondScope }
       return route.fulfill({ json: session })
     }
-    assert.ok(['prompt', 'embed'].includes(body.action), 'unexpected private action')
+    assert.ok(['prompt', 'embed', 'check-scope'].includes(body.action), 'unexpected private action')
     const learningScope = session.learningScope
-    assert.equal(body.learningScope, learningScope)
-    fixedAgent = 'fictional-fixed-agent'
     const responseScope = body.action === mismatchedScope ? secondScope : learningScope
-    const json = body.action === 'embed' ? { url: new URL('/fixture-embed', base).href, fixedAgentId: fixedAgent, learningScope: responseScope }
-      : { ...staged, learningScope: responseScope }
+    const matches = session.signedIn && body.learningScope === learningScope
+    if (body.action === 'check-scope') scopeChecks++
+    else assert.equal(matches, true)
+    fixedAgent = 'fictional-fixed-agent'
+    const json = body.action === 'check-scope' ? { matches } :
+      body.action === 'embed' ? { url: new URL('/fixture-embed', base).href, fixedAgentId: fixedAgent, learningScope: responseScope }
+        : { ...staged, learningScope: responseScope }
     const deferred = waitingAction === body.action ? waiting : undefined
     if (deferred) {
       deferred.started.resolve()
@@ -91,19 +114,28 @@ async function startFixture({ holdEmbed = false, mismatchedScope } = {}) {
   await button(page, 'What would you like to investigate?').click()
   const pendingEmbed = holdEmbed ? hold('embed') : undefined
   await button(page, 'Open Quick Chat').click()
-  async function switchInSecondTab() {
+  async function switchInSecondTab({ waitForSignIn = true } = {}) {
     secondary = await browserContext.newPage()
     await secondary.goto(base.href)
     await button(secondary, 'Open local preview').click()
+    if (!waitForSignIn) return
     await heading(secondary, 'Operations overview').waitFor()
+    if (notification) return
     await page.locator('#assistant[open]').waitFor({ state: 'hidden', timeout: 3000 })
     await heading(page, 'Operations overview').waitFor({ timeout: 3000 })
   }
+  const controls = {
+    switchInSecondTab,
+    siblingSignedIn: () => heading(secondary, 'Operations overview').waitFor(),
+    scopeChecks: () => scopeChecks,
+    signIns: () => signIns,
+    close: () => browserContext.close(),
+  }
   if (pendingEmbed) {
     await pendingEmbed.started.promise
-    return { page, pendingEmbed, switchInSecondTab, close: () => browserContext.close() }
+    return { page, pendingEmbed, ...controls }
   }
-  if (mismatchedScope === 'embed') return { page, close: () => browserContext.close() }
+  if (mismatchedScope === 'embed' || lockUnavailable) return { page, ...controls }
   await page.waitForFunction(() => Boolean(window.fixtureQuick))
   assert.equal(await page.evaluate(() => window.fixtureQuick.agent), fixedAgent)
   const send = button(page, 'Send to Quick Chat')
@@ -115,7 +147,7 @@ async function startFixture({ holdEmbed = false, mismatchedScope } = {}) {
   await page.waitForFunction(() => document.querySelector('button[aria-label="Send to Quick Chat"]:not(:disabled)'))
   return {
     page, send,
-    hold, switchInSecondTab, close: () => browserContext.close(),
+    hold, ...controls,
     signedOut() { session = { signedIn: false, preview: false } },
   }
 }
@@ -143,6 +175,11 @@ try {
     headers: { origin: base.origin }, data: { action: 'sign-in', preview: true },
   })).json()
   assert.notEqual(nextPreview.learningScope, active.learningScope)
+  const checkPreviewScope = await local.request.post(new URL('/api/experience', base).href, {
+    headers: { origin: base.origin }, data: { action: 'check-scope', learningScope: nextPreview.learningScope },
+  })
+  assert.equal(checkPreviewScope.headers()['cache-control'], 'private, no-store')
+  assert.deepEqual(await checkPreviewScope.json(), { matches: false })
   const signedOutPayload = await (await local.request.post(new URL('/api/experience', base).href, {
     headers: { origin: base.origin }, data: { action: 'sign-out' },
   })).json()
@@ -215,6 +252,71 @@ try {
   assert.equal(await heldEmbed.page.evaluate(() => window.fixtureEmbeds ?? 0), 0)
   await heldEmbed.close()
   console.log('Verified immediate two-tab invalidation for held prompt and embed with unchanged question and investigation ID')
+
+  for (const notification of ['blocked', 'delayed']) {
+    const stalePrompt = await startFixture({ notification })
+    const prompt = stalePrompt.hold()
+    await stalePrompt.send.click()
+    await prompt.started.promise
+    await stalePrompt.switchInSecondTab()
+    assert.equal(await stalePrompt.send.isVisible(), true, 'stale drawer still mounted without notification')
+    prompt.reply.resolve()
+    await prompt.finished.promise
+    await stalePrompt.page.locator('#assistant[open]').waitFor({ state: 'hidden', timeout: 3000 })
+    assert.equal(stalePrompt.scopeChecks(), 2, 'final authenticated scope check rejected the old prompt')
+    assert.equal(await stalePrompt.page.evaluate(() => window.fixtureQuick.sends), 0)
+    await stalePrompt.close()
+
+    const staleEmbed = await startFixture({ holdEmbed: true, notification })
+    await staleEmbed.switchInSecondTab()
+    assert.equal(await staleEmbed.page.locator('#assistant[open]').count(), 1)
+    staleEmbed.pendingEmbed.reply.resolve()
+    await staleEmbed.pendingEmbed.finished.promise
+    await staleEmbed.page.locator('#assistant[open]').waitFor({ state: 'hidden', timeout: 3000 })
+    assert.equal(staleEmbed.scopeChecks(), 1, 'final scope check rejected the old embed')
+    assert.equal(await staleEmbed.page.evaluate(() => window.fixtureEmbeds ?? 0), 0)
+    await staleEmbed.close()
+  }
+  console.log('Verified authoritative scope rechecks refuse stale embed and prompt when tab notifications are blocked or delayed')
+
+  const serialized = await startFixture({ notification: 'blocked' })
+  const check = serialized.hold('check-scope')
+  await serialized.send.click()
+  await check.started.promise
+  await serialized.switchInSecondTab({ waitForSignIn: false })
+  await serialized.page.waitForFunction(async () => (await navigator.locks.query()).pending.length === 1)
+  assert.equal(serialized.signIns(), 0, 'the identity switch waits for a held handoff check')
+  check.reply.resolve()
+  await serialized.page.waitForFunction(() => window.fixtureQuick.sends === 1)
+  await serialized.siblingSignedIn()
+  assert.equal(serialized.signIns(), 1)
+  await serialized.close()
+
+  const pendingAck = await startFixture({ holdSdkAck: true })
+  await pendingAck.send.click()
+  await pendingAck.page.waitForFunction(() => Boolean(window.fixtureQuick.acknowledge))
+  await pendingAck.switchInSecondTab()
+  assert.equal(pendingAck.signIns(), 1, 'a provider acknowledgement cannot hold the session lock')
+  await pendingAck.page.evaluate(() => window.fixtureQuick.acknowledge())
+  assert.equal(await pendingAck.page.getByText('Quick Chat acknowledged the prompt.').count(), 0)
+  await pendingAck.close()
+
+  const lostCheck = await startFixture()
+  const timedOut = lostCheck.hold('check-scope')
+  await lostCheck.send.click()
+  await timedOut.started.promise
+  await lostCheck.page.locator('#assistant[open]').waitFor({ state: 'hidden', timeout: 4500 })
+  timedOut.reply.resolve()
+  await timedOut.finished.promise
+  assert.equal(await lostCheck.page.evaluate(() => window.fixtureQuick.sends), 0)
+  await lostCheck.close()
+  console.log('Verified bounded scope checks, serialized identity changes, and lock release before SDK acknowledgement')
+
+  const unavailable = await startFixture({ lockUnavailable: true })
+  await unavailable.page.getByRole('alert').filter({ hasText: 'This browser cannot synchronize operator sessions' }).waitFor()
+  assert.equal(await unavailable.page.evaluate(() => window.fixtureEmbeds ?? 0), 0)
+  assert.equal(unavailable.scopeChecks(), 0)
+  await unavailable.close()
 
   const wrongScopePrompt = await startFixture({ mismatchedScope: 'prompt' })
   await wrongScopePrompt.send.click()

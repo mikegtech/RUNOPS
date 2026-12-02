@@ -5,14 +5,14 @@ import { Button } from '../product/components'
 import { Icon } from '../product/icons'
 import type { AssistantContentProps } from '../product/shell'
 import type { WorkspaceView } from '../workspace'
-import { experienceRequest } from './session'
+import { experienceRequest, handoffQuick } from './session'
 
-type ChatStatus = 'idle' | 'loading' | 'unconfirmed' | 'rendered' | 'error'
+type ChatStatus = 'idle' | 'loading' | 'unconfirmed' | 'rendered' | 'error' | 'browser-unavailable'
 type StagedPrompt = NonNullable<WorkspaceView['stagedPrompt']>
 
-export function QuickAssistant({ context, visible, workspace, available, busy, onReady, learningScope, isScopeCurrent }: AssistantContentProps & {
+export function QuickAssistant({ context, visible, workspace, available, busy, onReady, learningScope, isScopeCurrent, invalidateSession }: AssistantContentProps & {
   workspace?: WorkspaceView; available: boolean; busy: boolean; onReady(ready: boolean): void
-  learningScope?: string; isScopeCurrent(scope: string): boolean
+  learningScope?: string; isScopeCurrent(scope: string): boolean; invalidateSession(scope: string): void
 }) {
   const container = useRef<HTMLDivElement>(null)
   const chat = useRef<QuickChatExperience | null>(null)
@@ -45,6 +45,10 @@ export function QuickAssistant({ context, visible, workspace, available, busy, o
   async function startChat() {
     const host = container.current
     if (!available || !visible || !host || status !== 'idle' || !learningScope || !isScopeCurrent(learningScope)) return
+    if (!navigator.locks) {
+      setStatus('browser-unavailable')
+      return
+    }
     setStatus('loading')
     let loaded = false
     let frameLoaded = false
@@ -77,7 +81,7 @@ export function QuickAssistant({ context, visible, workspace, available, busy, o
       if (embed.learningScope !== learningScope) { finish('error'); return }
       const sdk = await createEmbeddingContext()
       if (finished || !currentHost()) return
-      experience = await sdk.embedQuickChat({
+      experience = await handoffQuick(learningScope, request.signal, () => !finished && currentHost(), invalidateSession, () => sdk.embedQuickChat({
         url: embed.url, container: host, width: '100%', height: '100%',
         framePermissions: { clipboardRead: false, clipboardWrite: false },
         onChange(event) {
@@ -101,8 +105,8 @@ export function QuickAssistant({ context, visible, workspace, available, busy, o
             finish('error')
           }
         },
-      })
-      if (loaded) finish('rendered')
+      }))
+      if (loaded && experience) finish('rendered')
     } catch {
       finish('error')
     }
@@ -127,8 +131,8 @@ export function QuickAssistant({ context, visible, workspace, available, busy, o
         throw new Error('The approved case changed.')
       }
       const prompt = `${staged.question}\nRUNOPS investigation reference: ${staged.investigationId}`
-      const response = await quick.sendPrompt(prompt)
-      if (!stillBound()) return
+      const response = await handoffQuick(learningScope, binding.controller.signal, stillBound, invalidateSession, () => quick.sendPrompt(prompt))
+      if (!response || !stillBound()) return
       if (!response.success) throw new Error('Quick did not acknowledge submission.')
       setMessage('Quick Chat acknowledged the prompt.')
     } catch {
@@ -140,7 +144,7 @@ export function QuickAssistant({ context, visible, workspace, available, busy, o
 
   return <>
     <div className="conversation quick-conversation" aria-label="Amazon Quick Chat">
-      <div className="quick-frame" ref={container} hidden={!available || status === 'idle' || status === 'error'} />
+      <div className="quick-frame" ref={container} hidden={!available || status === 'idle' || status === 'error' || status === 'browser-unavailable'} />
       <div hidden={status === 'rendered'} className="msg quick-state">
         <strong className="speaker"><Icon name="assistant" size={16} />Amazon Quick Chat</strong>
         {!available && <p>Quick Chat is unavailable in this session.</p>}
@@ -148,6 +152,7 @@ export function QuickAssistant({ context, visible, workspace, available, busy, o
           <div className="actions"><Button icon="connect" disabled={busy} onClick={startChat}>Open Quick Chat</Button></div></>}
         {status === 'loading' && <p role="status">Loading Quick Chat…</p>}
         {status === 'unconfirmed' && <p role="alert">Quick Chat has not confirmed readiness. Sending remains disabled.</p>}
+        {status === 'browser-unavailable' && <p role="alert">This browser cannot synchronize operator sessions for embedding. Open AWS Quick directly.</p>}
         {status === 'error' && <p role="alert">Quick Chat could not render. Reload the workspace to retry.</p>}
         <a href="https://quicksight.aws.amazon.com/" target="_blank" rel="noopener noreferrer">Open AWS Quick sign-in</a>
       </div>

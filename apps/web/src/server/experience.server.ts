@@ -171,6 +171,8 @@ export async function updateExperience(request: Request) {
   if (!current) return reply({ error: 'Sign in to continue.' }, 401)
   const { token, operator } = current
   switch (input?.action) {
+    case 'check-scope':
+      return reply({ matches: operator.quickUserArn !== undefined && input.learningScope === operator.learningScope })
     case 'sign-out':
       forgetSession(token, operator)
       return reply(await sessionView(), 200, cookieValue('', 0, origin))

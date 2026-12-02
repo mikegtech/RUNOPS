@@ -8,7 +8,7 @@ import { destinationName, isDestination, routePath, type ProductLocation } from 
 import { ProductShell } from '../product/shell'
 import { quickContentObservation, type Qualification } from '../product/help/qualification'
 import { QuickAssistant } from './quick-assistant'
-import { experienceRequest, notifyOperatorSessionChange, operatorSessionSignal } from './session'
+import { experienceRequest, operatorSessionSignal, updateOperatorSession } from './session'
 import { OperatorPages } from './pages'
 
 function pathLocation(path: string): ProductLocation | undefined {
@@ -40,18 +40,22 @@ export function OperatorApp() {
   const navigate = useNavigate()
   const location = pathLocation(path)
 
+  const invalidateSession = useCallback((scope?: string) => {
+    if (scope && activeScope.current !== scope) return
+    revision.current++
+    activeScope.current = undefined
+    setQuickReady(undefined)
+    setSession(undefined)
+    setAuthEpoch(previous => previous + 1)
+  }, [])
+
   useEffect(() => {
     const invalidate = (event: StorageEvent) => {
-      if (event.key !== operatorSessionSignal) return
-      revision.current++
-      activeScope.current = undefined
-      setQuickReady(undefined)
-      setSession(undefined)
-      setAuthEpoch(previous => previous + 1)
+      if (event.key === operatorSessionSignal) invalidateSession()
     }
     window.addEventListener('storage', invalidate)
     return () => window.removeEventListener('storage', invalidate)
-  }, [])
+  }, [invalidateSession])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -93,10 +97,9 @@ export function OperatorApp() {
     setBusy(true)
     setError('')
     try {
-      const result = await experienceRequest<SessionView>({ action: 'sign-in', accessCode, preview })
+      const result = await updateOperatorSession<SessionView>({ action: 'sign-in', accessCode, preview })
       if (captured === revision.current) adoptSession(result)
       else setAuthEpoch(previous => previous + 1)
-      notifyOperatorSessionChange()
     } catch (failure) {
       if (captured === revision.current) setError(failure instanceof Error ? failure.message : 'Operator sign-in was unavailable.')
     } finally {
@@ -110,10 +113,9 @@ export function OperatorApp() {
     setBusy(true)
     setError('')
     try {
-      const result = await experienceRequest<SessionView>({ action: 'sign-out' })
+      const result = await updateOperatorSession<SessionView>({ action: 'sign-out' })
       if (captured === revision.current) adoptSession(result)
       else setAuthEpoch(previous => previous + 1)
-      notifyOperatorSessionChange()
     } catch {
       if (captured === revision.current) {
         if (session) adoptSession(session)
@@ -141,7 +143,7 @@ export function OperatorApp() {
     navigate={target => { void navigate({ to: routePath(target) }) }} url={routePath}
     signOut={session?.signedIn ? signOut : undefined}
     assistant={props => <QuickAssistant {...props} workspace={workspace} available={Boolean(live)} busy={busy} onReady={onReady}
-      learningScope={learningScope} isScopeCurrent={isScopeCurrent} />}>
+      learningScope={learningScope} isScopeCurrent={isScopeCurrent} invalidateSession={invalidateSession} />}>
     {error && <p role="alert" className="operator-alert">{error}</p>}
     {!session?.signedIn ? <>
       <PageHeading title="Operator sign-in" description="Access the private RUNOPS workspace and its scoped evidence." />
