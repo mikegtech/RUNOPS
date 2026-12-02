@@ -81,28 +81,45 @@ async function verify(browser, base, name, options, screenshots) {
       if (response.status() >= 400) errors.add(`HTTP ${response.status()} at ${new URL(response.url()).pathname}`);
     });
     const locate = (name) => page.locator(`[data-showcase-${name}]`);
+    const verifyLayout = async (stage) => {
+      const { clientWidth, scrollWidth } = await page.evaluate(() => {
+        const { clientWidth, scrollWidth } = document.documentElement;
+        return { clientWidth, scrollWidth };
+      });
+      const viewportWidth = Math.min(options.viewport.width, clientWidth);
+      assert.ok(scrollWidth <= viewportWidth,
+        `${name} ${stage} has horizontal overflow (${scrollWidth}px in a ${viewportWidth}px viewport)`);
+    };
     const ready = await page.goto(base.href);
     assert.equal(ready.status(), 200, 'root document HTTP status');
     assert.ok(await page.getByRole('heading', { level: 1 }).first().isVisible(), 'missing application heading');
-    if (name === 'mobile') await locate('menu').click();
-    await locate('incident-link').click();
+    await verifyLayout('overview');
+    const incidentLink = locate('incident-link');
+    if (name === 'mobile') {
+      await locate('menu').click();
+      await incidentLink.waitFor({ state: 'visible' });
+      await verifyLayout('navigation');
+      const bounds = await incidentLink.boundingBox();
+      assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= options.viewport.width,
+        'mobile investigation link extends beyond the viewport');
+    }
+    await incidentLink.click();
     await page.waitForURL('**/demo/incident');
     assert.equal((await page.reload()).status(), 200, 'nested document HTTP status after refresh');
     await locate('investigation').waitFor({ state: 'visible' });
     await locate('run').click();
     await locate('result').waitFor({ state: 'visible' });
+    await verifyLayout('investigation');
     await page.screenshot({ path: join(screenshots, `${name}.png`), fullPage: true });
 
     await locate('assistant-open').click();
     await locate('assistant').waitFor({ state: 'visible' });
     await locate('assistant-preset').click();
     await locate('assistant-reply').waitFor({ state: 'visible' });
+    await verifyLayout('assistant');
     await locate('assistant-close').click();
     await locate('assistant').waitFor({ state: 'hidden' });
 
-    assert.ok(await page.evaluate(() => (
-      document.documentElement.scrollWidth <= window.innerWidth
-    )), `${name} layout has horizontal overflow`);
     assert.ok(seen.has('script') && seen.has('stylesheet'), 'site did not load both JavaScript and CSS');
     assert.deepEqual([...blocked], [], 'unexpected network requests');
     assert.deepEqual([...errors], [], 'browser errors');
