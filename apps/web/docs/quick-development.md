@@ -37,6 +37,26 @@ Compare that browser result with a standalone page on the exact approved origin,
 
 The Quick owner needs an approved billable-usage envelope, a dedicated agent and connector with access limited to the test operators, and a reachable RUNOPS MCP endpoint. Before enabling discovery, the Quick endpoint owner confirms the resource and authorization network paths, OAuth issuer, MCP resource and token audience, scopes, client registration, and redirect URI with Infra. Confirm the investigation service contract with Supervisor and the authenticated human binding with the endpoint owner. Prefer per-user OAuth for the human-owner and alternate-owner checks. Store OAuth credentials and provider receipts privately. [Quick MCP integration](https://docs.aws.amazon.com/quick/latest/userguide/mcp-integration.html) · [Quick pricing](https://aws.amazon.com/quick/pricing/)
 
+### Cognito and Gateway preflight
+
+Capture the exact **Redirect URL** from the native Quick custom MCP setup after choosing **User authentication (OAuth)**. Stop before creating the connector. If the wizard requires a reachable endpoint before it displays the callback, have the Gateway owner provide an isolated route that returns the OAuth challenge and exposes no tool access. [Quick MCP setup](https://docs.aws.amazon.com/quick/latest/userguide/mcp-integration.html)
+
+Use the dedicated Cognito pool's configured issuer discovery document. Copy the **Authorization URL** and **Token URL** from that document. If discovery does not advertise dynamic client registration, use a dedicated app client with authorization code, PKCE S256, and the exact captured callback. Enter the app **Client ID** in Quick and use its public-client option or the confidential client secret according to the approved registration. Authorize only the dedicated read scope. [Cognito discovery](https://docs.aws.amazon.com/cognito/latest/developerguide/federation-endpoints.html) · [Cognito authorization endpoint](https://docs.aws.amazon.com/cognito/latest/developerguide/authorization-endpoint.html)
+
+Require all of the following at the Gateway before allowing tool calls. Keep the exact values in the private handoff. [Gateway JWT authorizer](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/inbound-jwt-authorizer.html)
+
+| Binding | Source |
+|---|---|
+| Issuer and keys | The dedicated pool's configured discovery document and JWKS |
+| OAuth client | The dedicated Quick app client's `client_id` |
+| Audience | The exact OAuth protected resource value and the access token's matching `aud` |
+| Scope | The dedicated Cognito read scope advertised by the Gateway |
+| Human and token type | The approved immutable Cognito `sub` mapped to the RUNOPS owner, and `token_use=access` |
+
+Check the live Gateway's unauthenticated MCP response for **401** and a Bearer challenge with the protected-resource metadata reference. Verify that metadata advertises the exact resource, issuer, and read scope. After the owner signs in through Quick, prove that the approved access token can reach the authorized read tool. Verify denial for missing or mismatched client, audience, scope, subject, or token type before attaching further tools. Keep the Gateway closed until all bindings are established. [Gateway challenge and metadata](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-inbound-auth.html)
+
+### Native tool calls
+
 1. With authorization for the dedicated asset, open **Connectors → Create for your team → Model Context Protocol (MCP)**. Enter the privately supplied endpoint and select the approved connections for resource and authorization traffic. Choose **User authentication (OAuth)** with the approved client configuration. Review discovery of `runops_start_investigation` and `runops_get_investigation` before sharing the connector with the designated test operators. Discovery verifies the catalog. The authenticated calls below verify runtime access. [Quick MCP setup](https://docs.aws.amazon.com/quick/latest/userguide/mcp-integration.html)
 2. Open **Customize → Agents**. Attach the connector to the dedicated RUNOPS agent, publish that agent within Quick, and share it with the authorized operator. Share the connector separately. The operator installs the shared agent from **Customize → Agents → Browse all** if required. [Configure agents](https://docs.aws.amazon.com/quick/latest/userguide/custom-agents.html) · [Share agents](https://docs.aws.amazon.com/quick/latest/userguide/share-manage-agents.html) · [Use a shared agent](https://docs.aws.amazon.com/quick/latest/userguide/use-agents.html)
 3. In native Quick Chat, select the dedicated agent and submit the agreed synthetic prompt with the server-issued reference prepared for that operator. Verify Quick-originated server evidence for the start call, the authenticated identity binding, and the accepted investigation. Verify get under the same identity, then confirm that a second authorized test operator is denied for the same reference. Record only sanitized outcomes. The RUNOPS service must establish the allowed target and operator binding.
