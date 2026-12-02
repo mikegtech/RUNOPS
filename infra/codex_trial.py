@@ -301,6 +301,46 @@ def publish(session, state):
         print("Temporary metrics writer removed", flush=True)
 
 
+def has_scoped_token_samples(data, trial, start, end):
+    if not isinstance(data, dict) or data.get("resultType") != "matrix":
+        return False
+    rows = data.get("result")
+    if not isinstance(rows, list):
+        return False
+    token_types = set()
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("metric"), dict):
+            return False
+        labels = row["metric"]
+        kind = labels.get("token_type")
+        if (labels.get(f"@resource.{LABEL}") != trial or not isinstance(kind, str)
+                or kind not in TYPES or kind in token_types):
+            return False
+        values = row.get("values")
+        if not isinstance(values, list) or not values:
+            return False
+        positive_count = False
+        for sample in values:
+            if not isinstance(sample, list) or len(sample) != 2:
+                return False
+            timestamp, count = sample
+            if type(timestamp) not in (int, float) or not start <= timestamp <= end:
+                return False
+            if not isinstance(count, str):
+                return False
+            try:
+                count = float(count)
+            except ValueError:
+                return False
+            if not math.isfinite(count) or count < 0 or not count.is_integer():
+                return False
+            positive_count |= count > 0
+        if not positive_count:
+            return False
+        token_types.add(kind)
+    return {"input", "output", "total"} <= token_types
+
+
 def verify(session, state):
     if state["state"] not in {"accepted", "verified", "upload-attempted"}:
         raise ValueError("No AWS export to verify")
@@ -308,8 +348,10 @@ def verify(session, state):
     if not re.fullmatch(r"[a-f0-9]{32}", trial):
         raise ValueError("Unexpected trial correlation")
     selector = f'{{__name__="{METRIC}", "@resource.{LABEL}"="{trial}"}}'
-    fields = urlencode({"query": f"histogram_count({selector})", "start": state["started_ns"] // 10**9 - 60,
-                        "end": min(int(time.time()), state["ended_ns"] // 10**9 + 240), "step": "15"}, quote_via=quote)
+    start = state["started_ns"] // 10**9 - 60
+    end = min(int(time.time()), state["ended_ns"] // 10**9 + 240)
+    fields = urlencode({"query": f"histogram_count({selector})", "start": start,
+                        "end": end, "step": "15"}, quote_via=quote)
     creds = session.get_credentials().get_frozen_credentials()
     status, request_id, body = request(creds, "GET", "/api/v1/query_range?" + fields)
     if status != 200:
@@ -317,8 +359,8 @@ def verify(session, state):
     answer = json.loads(body)
     if answer.get("status") != "success":
         raise ValueError("CloudWatch query failed")
-    if not answer.get("data", {}).get("result"):
-        print("Accepted metric is not yet visible in CloudWatch", flush=True)
+    if not has_scoped_token_samples(answer.get("data"), trial, start, end):
+        print("CloudWatch did not return complete scoped token samples", flush=True)
         return 2
     state.update(state="verified", aws_read_request=request_id)
     save_state(state)

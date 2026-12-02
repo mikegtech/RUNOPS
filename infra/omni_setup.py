@@ -6,7 +6,6 @@ import json
 import os
 import re
 import stat
-import time
 
 import boto3
 from botocore.config import Config
@@ -245,47 +244,8 @@ def owner_space_access(aws, account, owner, receipt):
     print("Verified exact owner Space Admin grant before removing the creator grant", flush=True)
 
     if default:
-        grant = default[0]
-        arn = grant["grantArn"]
-        if not arn.startswith(f"arn:aws:cloudwatch:{REGION}:{account}:access-grant/"):
-            raise OmniError("Creator grant ARN differs from the authorized scope")
-        role_name = "runops-sprint2-omni-grant-removal"
-        trust = policy({"Effect": "Allow", "Principal": {"AWS": creator["Arn"]}, "Action": "sts:AssumeRole",
-                        "Condition": {"StringEquals": {"aws:userid": identity["UserId"]}}})
-        role = iam.create_role(RoleName=role_name, AssumeRolePolicyDocument=trust,
-                               Tags=[{"Key": "Project", "Value": "RUNOPS"}])["Role"]
-        installed = False
-        try:
-            iam.put_role_policy(RoleName=role_name, PolicyName="remove-exact-creator-grant",
-                                PolicyDocument=policy(allow("cloudwatch:DeleteAccessGrant", arn)))
-            installed = True
-            for attempt in range(4):
-                try:
-                    creds = sts.assume_role(RoleArn=role["Arn"], RoleSessionName="runops-grant-removal",
-                                            DurationSeconds=900)["Credentials"]
-                    break
-                except ClientError as error:
-                    if attempt == 3 or error.response.get("Error", {}).get("Code") != "AccessDenied":
-                        raise
-                    time.sleep(3)
-            remover = boto3.client("cloudwatchomni", region_name=REGION, aws_access_key_id=creds["AccessKeyId"],
-                aws_secret_access_key=creds["SecretAccessKey"], aws_session_token=creds["SessionToken"])
-            try:
-                response = remover.delete_access_grant(grantId=grant["grantId"])
-            except remover.exceptions.ConflictException as error:
-                body = error.response.get("Error", {}).get("Message", "").lower()
-                terms = ("last space admin", "service managed", "service-managed", "system managed", "own grant",
-                         "own access", "immutable", "cannot be deleted", "not allowed", "use the console")
-                categories = [term for term in terms if term in body]
-                save(receipt, creator_grant_conflict=categories,
-                     creator_grant_conflict_request=error.response["ResponseMetadata"]["RequestId"])
-                print("Exact creator grant deletion conflicted. Categories: " + ", ".join(categories), flush=True)
-                raise
-            save(receipt, creator_grant_removal_request=response["ResponseMetadata"]["RequestId"])
-        finally:
-            if installed:
-                iam.delete_role_policy(RoleName=role_name, PolicyName="remove-exact-creator-grant")
-            iam.delete_role(RoleName=role_name)
+        raise OmniError("AWS does not support DeleteAccessGrant for the service-managed creator grant. "
+                        "Owner-only access is pending")
 
     grants = pages(omni, "list_access_grants", "items", **scope)
     if sum(owner_grant(grant) for grant in grants) != 1 or any(
