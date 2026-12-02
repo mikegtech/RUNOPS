@@ -1,0 +1,26 @@
+{
+  "name": "@runops/web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host localhost --strictPort",
+    "build": "vite build",
+    "check": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@aws-sdk/client-quicksight": "3.1183.0",
+    "@tanstack/react-router": "1.170.46",
+    "@tanstack/react-start": "1.170.0",
+    "amazon-quicksight-embedding-sdk": "2.12.1",
+    "react": "19.2.3",
+    "react-dom": "19.2.3"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "typescript": "7.0.2",
+    "vite": "8.4.1"
+  }
+}
