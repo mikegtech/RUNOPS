@@ -1,0 +1,9 @@
+{
+  "name": "@runops/deployment",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.17.1",
+  "devDependencies": {
+    "playwright": "1.59.0"
+  }
+}
