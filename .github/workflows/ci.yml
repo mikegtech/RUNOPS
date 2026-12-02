@@ -32,6 +32,7 @@ jobs:
             pnpm --dir apps/web install --lockfile=false
             pnpm --dir apps/web build
             pnpm --dir apps/web check
+            pnpm --dir apps/web test
           fi
           if [[ -f services/supervisor/package.json ]]; then
             pnpm --dir services/supervisor install --lockfile=false
