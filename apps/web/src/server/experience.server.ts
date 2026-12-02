@@ -11,6 +11,7 @@ const previewOrigin = 'http://localhost:3000'
 interface Operator {
   owner: string
   preview: boolean
+  learningScope: string
   quickUserArn?: string
   expiresAt: number
 }
@@ -92,6 +93,7 @@ async function sessionView(operator?: Operator, request?: Request): Promise<Sess
   return {
     signedIn: true,
     preview: operator.preview,
+    learningScope: operator.learningScope,
     investigations: operator.preview ? reservations.get(operator.owner) ?? [] : [],
     workspace: !operator.preview && request ? await operatorWorkspace(operator.owner, new URL(request.url).origin) : undefined,
   }
@@ -160,7 +162,7 @@ export async function updateExperience(request: Request) {
     for (const [token, operator] of sessions) {
       if (operator.expiresAt <= Date.now()) forgetSession(token, operator)
     }
-    const operator = { ...identity, expiresAt: Date.now() + sessionSeconds * 1000 }
+    const operator = { ...identity, learningScope: randomUUID(), expiresAt: Date.now() + sessionSeconds * 1000 }
     const token = randomBytes(32).toString('hex')
     sessions.set(token, operator)
     return reply(await sessionView(operator, request), 200, cookieValue(token, sessionSeconds, origin))
@@ -173,20 +175,22 @@ export async function updateExperience(request: Request) {
       forgetSession(token, operator)
       return reply(await sessionView(), 200, cookieValue('', 0, origin))
     case 'embed': {
+      if (input.learningScope !== undefined && input.learningScope !== operator.learningScope) return reply({ error: 'Operator session changed.' }, 409)
       if (!operator.quickUserArn) return reply({ error: 'The local preview uses synthetic data only.' }, 409)
       const embed = await getQuickEmbed(operator.quickUserArn, origin)
       if (!currentSession(request)) return reply({ error: 'Sign in to continue.' }, 401)
       if ('code' in embed) {
         return reply({ error: 'Quick Chat could not start. Check the approved Quick configuration.', code: embed.code }, 503)
       }
-      return reply(embed)
+      return reply({ ...embed, learningScope: operator.learningScope })
     }
     case 'prompt': {
+      if (input.learningScope !== undefined && input.learningScope !== operator.learningScope) return reply({ error: 'Operator session changed.' }, 409)
       if (operator.preview) return reply({ error: 'The local preview stays in RUNOPS.' }, 409)
       const workspace = await operatorWorkspace(operator.owner, new URL(request.url).origin)
       if (!currentSession(request)) return reply({ error: 'Sign in to continue.' }, 401)
       if (!workspace?.stagedPrompt) return reply({ error: 'No authorized case is staged.' }, 409)
-      return reply(workspace.stagedPrompt)
+      return reply({ ...workspace.stagedPrompt, learningScope: operator.learningScope })
     }
     case 'reserve': {
       if (!operator.preview) return reply({ error: 'Use the server-staged RUNOPS case.' }, 409)

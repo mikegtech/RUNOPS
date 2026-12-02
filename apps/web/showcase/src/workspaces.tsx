@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { TimeChart, sessions } from '../../src/product/charts'
 import { Badge, Box, Button, Callout, DataTable, Empty, Facts, Filter, Navigate, PageHeading, Panel, RecordButton, RecordLink, SimulationLabel, Tabs, Timeline, useProduct } from '../../src/product/components'
-import { Connections, type Capability } from '../../src/product/connections'
+import { Connections } from '../../src/product/connections'
+import { metrics, type ObservabilityMetric } from '../../src/product/help/context'
 import { Icon } from '../../src/product/icons'
 import { useDemo } from './context'
 import { agents, appDescriptions, appNames, documents, stages } from './fixtures'
@@ -127,20 +128,22 @@ const signals = {
 } satisfies Record<string, [string, string, string, number[]]>
 
 export function Observability() {
-  const { dialog } = useProduct()
-  const [signal, setSignal] = useState<keyof typeof signals>('Execution success')
+  const { dialog, helpMetric, setHelpMetric } = useProduct()
+  const signal = metrics[helpMetric]
   const [value, unit, , points] = signals[signal]
-  const select = (name: string) => { if (Object.hasOwn(signals, name)) setSignal(name as keyof typeof signals) }
+  const select = (id: string) => { if (Object.hasOwn(metrics, id)) setHelpMetric(id as ObservabilityMetric) }
   return <><PageHeading title="Observability" description="Execution health, consumption and provider-managed telemetry." tools={<SimulationLabel />} />
     <div className="stack">
       <section className="panel"><header className="panelhead"><div><h2>Agent execution signals</h2>
         <p className="meta">Application-owned summary · 24-hour observation window</p></div>
-        <Filter name="Signal" values={Object.keys(signals)} value={signal} change={select} /></header>
+        <select className="filterfield" aria-label="Signal" value={helpMetric} onChange={event => select(event.currentTarget.value)}>
+          {Object.entries(metrics).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+        </select></header>
         <div className="trendbox"><strong className="trendheading">{value}</strong><span className="trendunit">{unit}</span>
           <TimeChart values={points} unit={signal} /></div>
       </section>
-      <div className="twocol"><Panel title="Signal inventory">{Object.entries(signals).map(([name, [value, , provider]]) =>
-        <RecordButton key={name} title={name} subtitle={provider} status={value} icon="observe" tone="blue" onClick={() => select(name)} />)}</Panel>
+      <div className="twocol"><Panel title="Signal inventory">{Object.entries(metrics).map(([id, name]) =>
+        <RecordButton key={id} title={name} subtitle={signals[name][2]} status={signals[name][0]} icon="observe" tone="blue" onClick={() => select(id)} />)}</Panel>
       <div className="stack"><Panel title="Provider-managed observability">
         {['CloudWatch Omni', 'Coding Agent Insights', 'Quick analytics embed'].map(name =>
           <RecordButton key={name} title={name} subtitle="Provider-managed preview" status="Unavailable" icon="cloud"
@@ -194,31 +197,36 @@ export function Knowledge({ id }: { id?: string }) {
   </>
 }
 
-const publicCapabilities: Capability[] = [
-  { name: 'Amazon Quick', classification: 'Simulated', detail: 'The public assistant runs as a local simulation. Native Quick requires the authorized workspace.', source: 'Showcase simulation' },
-  { name: 'Bedrock Managed Agents', classification: 'Simulated', detail: 'The demonstration uses scoped session fixtures. The operator workspace retains qualified managed investigation records.', source: 'Showcase simulation' },
-  { name: 'AgentCore Runtime', classification: 'Simulated', detail: 'The agent fleet uses local runtime fixtures.', source: 'Showcase simulation' },
-  { name: 'AgentCore Gateway', classification: 'Simulated', detail: 'Scoped MCP tool results in the public journey come from fixtures.', source: 'Showcase simulation' },
-  { name: 'Agent Registry', classification: 'Simulated', detail: 'The featured fleet inventory uses a fictional snapshot.', source: 'Showcase simulation' },
-  { name: 'CloudWatch Omni', classification: 'Unavailable', detail: 'Authorized trace forwarding and trace visibility remain unverified.' },
-  { name: 'Coding Agent Insights', classification: 'Simulated', detail: 'Public usage graphs are fictional. The operator workspace can show recorded verification evidence.', source: 'Showcase simulation' },
-  { name: 'AWS Continuum', classification: 'Preview access pending', detail: 'Awaiting access for an authorized integration.' },
-  { name: 'Agent Control Platform', classification: 'Not configured', detail: 'The showcase models authorization with local fixtures.' },
-  { name: 'Governed Delivery Board', classification: 'Not configured', detail: 'Work items demonstrate the experience with local fixtures.' },
-]
-
 export function PublicConnections() {
-  return <Connections records={publicCapabilities} />
+  return <Connections />
+}
+
+function useConfirmReset() {
+  const { reset } = useDemo()
+  const { workspace, environment, dialog, dismiss, go, notify } = useProduct()
+  return () => dialog('Reset this simulation?', <><p>Restore the initial demonstration for {workspace} / {environment}.</p>
+    <div className="actions"><Button variant="primary" icon="refresh" onClick={() => { reset(); go({ section: 'overview' }); notify('Simulation reset.') }}>Reset simulation</Button>
+      <Button onClick={dismiss}>Cancel</Button></div></>)
+}
+
+export function DemonstrationJourney() {
+  const { go } = useProduct()
+  const confirmReset = useConfirmReset()
+  return <><Timeline events={[
+    ['01', 'Inspect the agent', 'Open RUNOPS Test Agent from Attention required.'],
+    ['02', 'Ask the supervisor', 'Request an investigation in the contextual assistant.'],
+    ['03', 'Review evidence', 'Inspect the managed session and MCP receipts.'],
+    ['04', 'Challenge the boundary', 'Attempt without authorization and inspect independent denial.'],
+    ['05', 'Make a decision', 'Review the exact target and approve the proposed revision.'],
+    ['06', 'Verify the result', 'Simulate the authorized operation and verify its effect.'],
+    ['07', 'Restore assignments', 'Request and independently verify reinstatement.'],
+  ]} /><div className="actions"><Button variant="primary" icon="agents" onClick={() => go({ section: 'agents', record: 'AG-001' })}>Open test agent</Button>
+    <Button icon="refresh" onClick={confirmReset}>Reset demo…</Button></div></>
 }
 
 export function Settings() {
-  const { reset } = useDemo()
-  const { theme, setTheme, workspace, environment, dialog, dismiss, go, notify } = useProduct()
-  function confirmReset() {
-    dialog('Reset this simulation?', <><p>Restore the initial demonstration for {workspace} / {environment}.</p>
-      <div className="actions"><Button variant="primary" icon="refresh" onClick={() => { reset(); go({ section: 'overview' }); notify('Simulation reset.') }}>Reset simulation</Button>
-        <Button onClick={dismiss}>Cancel</Button></div></>)
-  }
+  const { theme, setTheme, workspace, environment, dialog, dismiss } = useProduct()
+  const confirmReset = useConfirmReset()
   return <><PageHeading title="Settings" description="Operator preferences, account details and simulation controls." />
     <div className="twocol"><Panel title="Operator preferences">
       <RecordButton title="Appearance" subtitle={'Current theme · ' + theme} icon="sun" onClick={() => dialog('Appearance',
@@ -228,17 +236,8 @@ export function Settings() {
       <RecordButton title="My profile" subtitle="Morgan Ellis · Platform Reliability" icon="user" onClick={() => dialog('My profile', <p>Morgan Ellis · Synthetic operator, Platform Reliability.</p>)} />
     </Panel><Panel title="Workspace controls">
       <RecordLink title="Connections" subtitle="Managed services and integration maturity" section="connections" icon="connect" />
-      <RecordButton title="Demonstration journey" subtitle="Runtime evidence, independent enforcement and human authorization" icon="play" onClick={() => dialog('Demonstration journey',
-        <><Timeline events={[
-          ['01', 'Inspect the agent', 'Open RUNOPS Test Agent from Attention required.'],
-          ['02', 'Ask the supervisor', 'Request an investigation in the contextual assistant.'],
-          ['03', 'Review evidence', 'Inspect the managed session and MCP receipts.'],
-          ['04', 'Challenge the boundary', 'Attempt without authorization and inspect independent denial.'],
-          ['05', 'Make a decision', 'Review the exact target and approve the proposed revision.'],
-          ['06', 'Verify the result', 'Simulate the authorized operation and verify its effect.'],
-          ['07', 'Restore assignments', 'Request and independently verify reinstatement.'],
-        ]} /><div className="actions"><Button variant="primary" icon="agents" onClick={() => go({ section: 'agents', record: 'AG-001' })}>Open test agent</Button>
-          <Button icon="refresh" onClick={confirmReset}>Reset demo…</Button></div></>)} />
+      <RecordButton title="Demonstration journey" subtitle="Runtime evidence, independent enforcement and human authorization" icon="play"
+        onClick={() => dialog('Demonstration journey', <DemonstrationJourney />)} />
       <RecordButton title="Reset this simulation" subtitle={'Restore the initial fixture for ' + workspace + ' / ' + environment} icon="refresh" onClick={confirmReset} />
     </Panel></div>
   </>

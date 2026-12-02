@@ -10,13 +10,15 @@ import { experienceRequest } from './session'
 type ChatStatus = 'idle' | 'loading' | 'unconfirmed' | 'rendered' | 'error'
 type StagedPrompt = NonNullable<WorkspaceView['stagedPrompt']>
 
-export function QuickAssistant({ context, visible, workspace, available, busy, onReady }: AssistantContentProps & {
+export function QuickAssistant({ context, visible, workspace, available, busy, onReady, learningScope, isScopeCurrent }: AssistantContentProps & {
   workspace?: WorkspaceView; available: boolean; busy: boolean; onReady(ready: boolean): void
+  learningScope?: string; isScopeCurrent(scope: string): boolean
 }) {
   const container = useRef<HTMLDivElement>(null)
   const chat = useRef<QuickChatExperience | null>(null)
   const promptBinding = useRef<{ staged: StagedPrompt; controller: AbortController } | null>(null)
   const deadlineRef = useRef<number>(0)
+  const embedRequest = useRef<AbortController>(null)
   const [status, setStatus] = useState<ChatStatus>('idle')
   const [message, setMessage] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -26,6 +28,7 @@ export function QuickAssistant({ context, visible, workspace, available, busy, o
 
   useLayoutEffect(() => () => {
     chat.current = null
+    embedRequest.current?.abort()
     window.clearTimeout(deadlineRef.current)
     onReady(false)
   }, [onReady])
@@ -41,13 +44,15 @@ export function QuickAssistant({ context, visible, workspace, available, busy, o
 
   async function startChat() {
     const host = container.current
-    if (!available || !visible || !host || status !== 'idle') return
+    if (!available || !visible || !host || status !== 'idle' || !learningScope || !isScopeCurrent(learningScope)) return
     setStatus('loading')
     let loaded = false
     let frameLoaded = false
     let finished = false
     let experience: QuickChatExperience | undefined
-    const currentHost = () => container.current === host && host.isConnected
+    const request = new AbortController()
+    embedRequest.current = request
+    const currentHost = () => container.current === host && host.isConnected && isScopeCurrent(learningScope) && !request.signal.aborted
     deadlineRef.current = window.setTimeout(() => {
       if (!currentHost()) return
       if (frameLoaded) setStatus('unconfirmed')
@@ -67,8 +72,9 @@ export function QuickAssistant({ context, visible, workspace, available, busy, o
     try {
       const { createEmbeddingContext } = await import('amazon-quicksight-embedding-sdk')
       if (finished || !currentHost()) return
-      const embed = await experienceRequest<QuickEmbed>({ action: 'embed' })
+      const embed = await experienceRequest<QuickEmbed & { learningScope: string }>({ action: 'embed', learningScope }, request.signal)
       if (finished || !currentHost()) return
+      if (embed.learningScope !== learningScope) { finish('error'); return }
       const sdk = await createEmbeddingContext()
       if (finished || !currentHost()) return
       experience = await sdk.embedQuickChat({
@@ -107,16 +113,17 @@ export function QuickAssistant({ context, visible, workspace, available, busy, o
     const host = container.current
     const quick = chat.current
     const binding = promptBinding.current
-    if (!visible || !available || busy || submitting || status !== 'rendered' || !host || !quick || !binding) return
+    if (!visible || !available || busy || submitting || status !== 'rendered' || !host || !quick || !binding
+      || !learningScope || !isScopeCurrent(learningScope)) return
     const mounted = () => container.current === host && host.isConnected
-    const stillBound = () => mounted() && promptBinding.current === binding && chat.current === quick
+    const stillBound = () => mounted() && isScopeCurrent(learningScope) && promptBinding.current === binding && chat.current === quick
     setSubmitting(true)
     setMessage('')
     setError('')
     try {
-      const staged = await experienceRequest<StagedPrompt>({ action: 'prompt' }, binding.controller.signal)
+      const staged = await experienceRequest<StagedPrompt & { learningScope: string }>({ action: 'prompt', learningScope }, binding.controller.signal)
       if (!stillBound()) return
-      if (staged.investigationId !== binding.staged.investigationId || staged.question !== binding.staged.question) {
+      if (staged.learningScope !== learningScope || staged.investigationId !== binding.staged.investigationId || staged.question !== binding.staged.question) {
         throw new Error('The approved case changed.')
       }
       const prompt = `${staged.question}\nRUNOPS investigation reference: ${staged.investigationId}`

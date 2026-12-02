@@ -1,5 +1,8 @@
 import { createContext, useContext, type ButtonHTMLAttributes, type ReactNode } from 'react'
 import { Icon, type IconName } from './icons'
+import type { IntegrationId } from './help/catalog'
+import type { ObservabilityMetric } from './help/context'
+import type { Qualification } from './help/qualification'
 import { destinationName, type Destination, type ProductLocation, type ProductMode, type Theme } from './routes'
 
 export interface ProductActions {
@@ -12,6 +15,10 @@ export interface ProductActions {
   go(location: ProductLocation): void
   url(location: ProductLocation): string
   ask(prompt?: string): void
+  openHelp(options?: { integration?: IntegrationId; general?: boolean }): void
+  helpMetric: ObservabilityMetric
+  setHelpMetric(metric: ObservabilityMetric): void
+  qualifications: Qualification[]
   dialog(title: string, content: ReactNode): void
   dismiss(): void
   notify(text: string): void
