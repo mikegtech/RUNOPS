@@ -75,6 +75,7 @@ async function referenceScreens(page, name, width, height) {
     }
     await button(page, 'Close assistant').click()
     await drawer(page).waitFor({ state: 'hidden' })
+    assert.equal(await opener.evaluate(element => document.activeElement === element), true, 'resumed drawer restores original focus')
     await opener.focus()
     await opener.press('Enter')
     await drawer(page).waitFor()
@@ -96,6 +97,7 @@ async function exerciseRoutes(page, width) {
   assert.equal(await page.locator('main').getByRole('link', { name: /RUNOPS Test Agent/ }).filter({ visible: true }).count(), 1)
   await page.locator('main').getByRole('link', { name: /RUNOPS Test Agent/ }).filter({ visible: true }).click()
   await heading(page, 'RUNOPS Test Agent').waitFor()
+  await page.waitForFunction(() => document.activeElement === document.querySelector('#workspace'))
   await page.reload()
   await heading(page, 'RUNOPS Test Agent').waitFor()
   await page.goBack()

@@ -2274,5 +2274,7 @@ a.linkbtn:hover, a.textbtn:hover { text-decoration: underline; }
 @media (max-width: 700px) {
   #topbar .top-actions { min-width: 0; }
   #mobile button { min-height: 48px; }
-  .menulist button, .menulist .recordrow, .chathead .iconbtn { min-height: 44px; }
+  .menulist button, .menuwrap .btn, .chathead .iconbtn { min-height: 44px; }
+  .chathead .iconbtn { min-width: 44px; }
+  .menuwrap .btn { min-width: 0; white-space: normal; text-align: start; }
 }

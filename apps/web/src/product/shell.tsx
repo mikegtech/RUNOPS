@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Box, Button, Facts, IconButton, ProductContext, SimulationLabel, type ProductActions } from './components'
 import { Icon, ProductMark } from './icons'
-import { destinationName, destinations, primaryDestinations, type ProductLocation, type ProductMode, type Theme } from './routes'
+import { destinationName, destinations, primaryDestinations, routePath, type ProductLocation, type ProductMode, type Theme } from './routes'
 
 export interface AssistantContext {
   location: ProductLocation
@@ -62,6 +62,8 @@ export function ProductShell(props: ShellProps) {
   const dialogOpener = useRef<HTMLElement | null>(null)
   const drawerOpener = useRef<HTMLElement | null>(null)
   const assistantClose = useRef<HTMLButtonElement>(null)
+  const workspaceElement = useRef<HTMLElement>(null)
+  const requestedLocation = useRef<string>(undefined)
   const sequence = useRef(0)
 
   useEffect(() => {
@@ -106,11 +108,12 @@ export function ProductShell(props: ShellProps) {
   function closeAssistant(minimize = false) {
     drawerElement.current?.close()
     setDrawer(minimize ? 'minimized' : 'closed')
-    drawerOpener.current?.focus({ preventScroll: true })
+    const opener = drawerOpener.current?.isConnected ? drawerOpener.current : workspaceElement.current
+    opener?.focus({ preventScroll: true })
   }
 
   function ask(prompt?: string, resume = false) {
-    if (!drawerElement.current?.open && document.activeElement instanceof HTMLElement) drawerOpener.current = document.activeElement
+    if (!resume && !drawerElement.current?.open && document.activeElement instanceof HTMLElement) drawerOpener.current = document.activeElement
     if (dialogElement.current?.open) closeDialog()
     if (!resume || !assistantContext) {
       setAssistantContext({ location, name: recordName ?? destinationName(location.section) })
@@ -146,8 +149,17 @@ export function ProductShell(props: ShellProps) {
     }
     if (dialogElement.current?.open) closeDialog()
     if (drawerElement.current?.open) closeAssistant()
+    const path = routePath(target)
+    if (path === routePath(location)) workspaceElement.current?.focus({ preventScroll: true })
+    else requestedLocation.current = path
     navigate(target)
   }
+
+  useEffect(() => {
+    if (requestedLocation.current !== routePath(location)) return
+    requestedLocation.current = undefined
+    workspaceElement.current?.focus({ preventScroll: true })
+  }, [location.section, location.record])
 
   useEffect(() => {
     if (!props.paused && location.section === 'assistant' && drawer === 'closed') ask()
@@ -214,13 +226,13 @@ export function ProductShell(props: ShellProps) {
 
   function more() {
     setMenuShown(true)
-    showDialog('Workspaces', <div className="menulist">
+    showDialog('Workspaces', <div className="menuwrap">
       {destinations.filter(([key]) => !['overview', 'agents', 'investigations', 'assistant'].includes(key)).map(([key, label, symbol]) =>
-        <button key={key} type="button" onClick={() => go({ section: key })}><Icon name={symbol} size={17} />{label}</button>)}
-      {mode === 'showcase' && <a className="recordrow showcase-incident-entry" href="/demo/incident" data-showcase-incident-link>
+        <Button key={key} icon={symbol} onClick={() => go({ section: key })}>{label}</Button>)}
+      {mode === 'showcase' && <a className="btn showcase-incident-entry" href="/demo/incident" data-showcase-incident-link>
         <Icon name="investigate" size={17} />Incident demonstration
       </a>}
-      <button type="button" onClick={account}><Icon name="user" size={17} />Account</button>
+      <Button icon="user" onClick={account}>Account</Button>
     </div>)
   }
 
@@ -285,7 +297,7 @@ export function ProductShell(props: ShellProps) {
         </div>
         </>}
       </header>
-      <main id="workspace" tabIndex={-1}>{children}</main>
+      <main id="workspace" tabIndex={-1} ref={workspaceElement}>{children}</main>
       <footer id="foot"><span>RUNOPS <span className="mono">V1.0</span>
         <span className="foot-tag"> · One workspace. Every agent. Governed operations.</span></span>
         <span>{mode === 'showcase' ? 'Synthetic demonstration data · Offline simulation' : 'Read-only operations'}</span>
@@ -308,7 +320,12 @@ export function ProductShell(props: ShellProps) {
     </dialog>
     <dialog id="assistant" className={expanded ? 'expanded' : undefined} ref={drawerElement}
       aria-labelledby="assistant-title" data-showcase-assistant={mode === 'showcase' ? '' : undefined}
-      onCancel={event => { event.preventDefault(); closeAssistant() }}>
+      onCancel={event => { event.preventDefault(); closeAssistant() }}
+      onClick={event => {
+        if (event.target !== event.currentTarget) return
+        const bounds = event.currentTarget.getBoundingClientRect()
+        if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) closeAssistant()
+      }}>
       <header className="chathead"><Box icon="assistant" /><div><h2 id="assistant-title">RUNOPS Assistant</h2>
         <small>{mode === 'showcase' ? 'Amazon Quick simulation' : 'Powered by Amazon Quick'}</small></div>
         <div className="actions">
