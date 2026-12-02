@@ -54,7 +54,7 @@ class ReleaseTests(unittest.TestCase):
         artifact.build_archive(directory, commit)
         return commit, directory / "showcase.tar.gz", (directory / "sha256.txt").read_text().strip()
 
-    def deploy(self, sequence, build, *, mode="publish", fail=False):
+    def deploy(self, sequence, build, *, mode="publish", fail=False, fail_metadata=False):
         commit, archive_path, sha256 = build
         if mode == "rollback":
             archive_path = self.root / "rollback.tar.gz"
@@ -69,7 +69,9 @@ class ReleaseTests(unittest.TestCase):
         }
 
         def version_response(_url):
-            return 200, {"Cache-Control": "no-store"}, self.store.files["live/version.json"][0]
+            if fail_metadata:
+                return 404, {}, b""
+            return 200, {"Cache-Control": "no-store"}, self.store.files[publish.VERSION_KEY][0]
 
         with (
             patch.dict(publish.os.environ, env),
@@ -102,6 +104,47 @@ class ReleaseTests(unittest.TestCase):
             self.deploy(2, second, fail=True)
         self.assertEqual(previous, self.store.read("live/version.json"))
         self.assertNotIn(f"verified/{second[2]}.json", self.store.files)
+
+    def test_failed_first_release_removes_unverified_routes_and_recovers(self):
+        first, second, third = (self.build(label) for label in "abc")
+        with self.assertRaisesRegex(ValueError, "qualification failed"):
+            self.deploy(1, first, fail=True)
+        for document in artifact.DOCUMENTS:
+            self.assertEqual(self.store.read(f"live/{document}")[0], publish.UNAVAILABLE_DOCUMENT)
+        self.assertNotIn(publish.VERSION_KEY, self.store.files)
+        self.assertNotIn(f"verified/{first[2]}.json", self.store.files)
+
+        with self.assertRaisesRegex(ValueError, "public release metadata"):
+            self.deploy(2, second, fail_metadata=True)
+        for document in artifact.DOCUMENTS:
+            self.assertEqual(self.store.read(f"live/{document}")[0], publish.UNAVAILABLE_DOCUMENT)
+        self.assertEqual(self.store.read(publish.VERSION_KEY)[0], publish.UNAVAILABLE_VERSION)
+        self.assertNotIn(f"verified/{second[2]}.json", self.store.files)
+        self.assertEqual(self.deploy(3, third)["artifactDigest"], third[2])
+
+    def test_account_shaped_package_version_is_rejected_before_archive_creation(self):
+        app = self.root / "app"
+        app.mkdir()
+        (app / "package.json").write_text(json.dumps({
+            "version": "1.0.0+" + "123456" * 2,
+            "scripts": {"build:showcase": "vite build"},
+        }))
+        output = self.root / "artifact"
+        with (
+            patch.object(artifact, "APP", app),
+            patch.object(artifact, "build_app", side_effect=lambda site, _scripts: artifact.build_shell(site)),
+        ):
+            with self.assertRaisesRegex(ValueError, "AWS account identifier found in build.json"):
+                artifact.build_archive(output, "a" * 40)
+        self.assertFalse((output / "showcase.tar.gz").exists())
+
+    def test_public_version_rejects_sensitive_strings_and_accepts_github_run_id(self):
+        public_run_id = int("123456" * 2)
+        version = {"runId": public_run_id, "runNumber": 2, "runAttempt": 1, "version": "1.0.0"}
+        self.assertEqual(json.loads(publish.encode_public_version(version)), version)
+        version["version"] = f"1.0.0+{public_run_id}"
+        with self.assertRaisesRegex(ValueError, "AWS account identifier found in public release metadata"):
+            publish.encode_public_version(version)
 
     def test_archive_rejects_tampering_and_claimed_live_evidence(self):
         _commit, path, sha256 = self.build("a")

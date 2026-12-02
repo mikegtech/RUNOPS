@@ -103,8 +103,7 @@ def validate_files(files):
     for name, content in files.items():
         if name not in required and (not name.startswith("site/") or not ASSET.fullmatch(name[5:])):
             raise ValueError(f"unapproved showcase path {name}")
-        if name != "build.json":
-            check_sensitive(content, name)
+        check_sensitive(content, name)
     validate_evidence(files["evidence.json"])
     for name in DOCUMENTS:
         document = Document()

@@ -10,11 +10,11 @@ import re
 import subprocess
 import tempfile
 import time
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from artifact import DOCUMENTS, ROOT, digest, open_archive
+from artifact import DOCUMENTS, ROOT, check_sensitive, open_archive
 
 RELEASE_PATHS = (
     "apps", "packages", "infra/deployment", "docs/deployment", ".github/workflows/deploy-showcase.yml",
@@ -25,11 +25,39 @@ ENTRYPOINTS = ("/", "/index.html", "/demo/incident", "/demo/incident/", "/demo/i
 INVALIDATION_PATHS = (*ENTRYPOINTS, "/version.json")
 CACHE_ASSET = "public, max-age=31536000, immutable"
 CACHE_ENTRY = "no-store, max-age=0"
+VERSION_KEY = "live/version.json"
+HTML_CONTENT_TYPE = "text/html; charset=utf-8"
+JSON_CONTENT_TYPE = "application/json"
+UNAVAILABLE_DOCUMENT = b"""<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RUNOPS showcase unavailable</title>
+<main><h1>RUNOPS showcase unavailable</h1><p>Check back after the next release.</p></main>
+</html>
+"""
 CONTENT_TYPES = {".js": "text/javascript", ".mjs": "text/javascript", ".woff": "font/woff", ".woff2": "font/woff2"}
 
 
 def encode(data):
     return (json.dumps(data, sort_keys=True, indent=2) + "\n").encode()
+
+
+UNAVAILABLE_VERSION = encode({
+    "environment": "showcase",
+    "deploymentResult": "unavailable",
+    "publicVerification": "failed",
+})
+
+
+def encode_public_version(version):
+    # These integers come from GitHub Actions and are public even when they reach 12 digits.
+    github_fields = {"runId", "runNumber", "runAttempt"}
+    if any(type(version[key]) is not int or version[key] <= 0 for key in github_fields):
+        raise ValueError("invalid public GitHub run metadata")
+    check_sensitive(encode({key: value for key, value in version.items() if key not in github_fields}),
+                    "public release metadata")
+    return encode(version)
 
 
 class AwsError(Exception):
@@ -172,6 +200,25 @@ def mime_type(name):
     return CONTENT_TYPES.get(extension) or mimetypes.guess_type(name)[0] or "application/octet-stream"
 
 
+def restore_publication(store, reference, snapshots, promoted, has_verified_release):
+    failures = []
+    for key, replacement in reversed(promoted.items()):
+        snapshot = snapshots[key] if has_verified_release else None
+        fallback = UNAVAILABLE_VERSION if key == VERSION_KEY else UNAVAILABLE_DOCUMENT
+        data = snapshot[0] if snapshot is not None else fallback
+        content_type = JSON_CONTENT_TYPE if key == VERSION_KEY else HTML_CONTENT_TYPE
+        try:
+            store.put(key, data, content_type, CACHE_ENTRY, replacement)
+        except Exception:
+            failures.append(key)
+    try:
+        store.invalidate(f"{reference}-restore")
+    except Exception:
+        failures.append("CloudFront invalidation")
+    if failures:
+        raise RuntimeError(f"could not restore public release state for {', '.join(failures)}")
+
+
 def publish(args):
     endpoint = urlsplit(args.url)
     if not endpoint.hostname or not re.fullmatch(
@@ -192,12 +239,20 @@ def publish(args):
     reference = f"runops-{run}-{attempt}"
     archive_key = f"releases/{sha256}/showcase.tar.gz"
     store = Store()
-    previous = store.read("live/version.json", optional=True)
-    if previous:
+    previous = store.read(VERSION_KEY, optional=True)
+    has_verified_release = False
+    if previous is not None and previous[0] != UNAVAILABLE_VERSION:
         latest = json.loads(previous[0])
         prior_order = (latest["runNumber"], latest["runAttempt"])
         if (sequence, attempt) <= prior_order:
             raise ValueError("this run has already published or been superseded")
+        prior_digest = latest["artifactDigest"]
+        if not re.fullmatch(r"[a-f0-9]{64}", prior_digest):
+            raise ValueError("invalid prior public release digest")
+        prior_receipt = store.read(f"verified/{prior_digest}.json", optional=True)
+        has_verified_release = prior_receipt is not None and json.loads(prior_receipt[0]) == {
+            "commit": latest["commit"], "artifactDigest": prior_digest,
+        }
 
     if args.mode == "rollback":
         receipt = json.loads(store.read(f"verified/{sha256}.json")[0])
@@ -220,7 +275,9 @@ def publish(args):
         "deploymentResult": "failed",
         "publicVerification": "failed",
     }
-    snapshots = {}
+    published = {**event, "deploymentResult": "published", "publicVerification": "http-passed"}
+    public_version = encode_public_version(published)
+    snapshots = {VERSION_KEY: previous}
     promoted = {}
     try:
         ensure_current(current_commit)
@@ -233,33 +290,26 @@ def publish(args):
         for document in reversed(DOCUMENTS):
             key = f"live/{document}"
             snapshots[key] = store.read(key, optional=True)
-            promoted[key] = store.put(key, files[f"site/{document}"], "text/html; charset=utf-8",
+            promoted[key] = store.put(key, files[f"site/{document}"], HTML_CONTENT_TYPE,
                                       CACHE_ENTRY, snapshots[key])
         store.invalidate(reference)
         verify_http(args.url, files, store)
-        event.update(deploymentResult="published", publicVerification="http-passed")
-        promoted["live/version.json"] = store.put("live/version.json", encode(event), "application/json",
-                                                  CACHE_ENTRY, previous)
-        snapshots["live/version.json"] = previous
+        promoted[VERSION_KEY] = store.put(VERSION_KEY, public_version, JSON_CONTENT_TYPE, CACHE_ENTRY, previous)
         code, headers, body = response(args.url + "/version.json")
-        if code != 200 or "no-store" not in headers.get("Cache-Control", "") or json.loads(body) != event:
+        if code != 200 or "no-store" not in headers.get("Cache-Control", "") or body != public_version:
             raise ValueError("public release metadata did not match the deployed artifact")
         receipt = {"commit": build["commit"], "artifactDigest": sha256}
-        store.remember(f"verified/{sha256}.json", encode(receipt), "application/json")
+        store.remember(f"verified/{sha256}.json", encode(receipt), JSON_CONTENT_TYPE)
+        event = published
         print(f"Published and HTTP-verified showcase artifact {sha256}")
-    except (AwsError, ValueError, URLError, TimeoutError) as error:
-        event.update(deploymentResult="failed", publicVerification="failed")
+    except Exception:
         if promoted:
-            for key in reversed(promoted):
-                if snapshots[key] is not None:
-                    data = snapshots[key][0]
-                    store.put(key, data, mime_type(key), CACHE_ENTRY, promoted[key])
-            store.invalidate(f"{reference}-restore")
-        raise error
+            restore_publication(store, reference, snapshots, promoted, has_verified_release)
+        raise
     finally:
         event["completedAt"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
         args.report.write_bytes(encode(event))
-        store.remember(f"receipts/{reference}.json", encode(event), "application/json")
+        store.remember(f"receipts/{reference}.json", encode(event), JSON_CONTENT_TYPE)
 
 
 if __name__ == "__main__":
