@@ -149,6 +149,9 @@ function Workspace({ preview, initialRecords, sessionBusy }: {
         height: '100%',
         framePermissions: { clipboardRead: false, clipboardWrite: false },
         onChange: (event) => {
+          if (event.eventName === 'FRAME_STARTED' || event.eventName === 'FRAME_MOUNTED' || event.eventName === 'FRAME_LOADED') {
+            host.dataset.quickFrameStage = event.eventName
+          }
           if ('eventLevel' in event && event.eventLevel === 'ERROR') finish('error')
         },
       }, {
@@ -161,10 +164,12 @@ function Workspace({ preview, initialRecords, sessionBusy }: {
         },
         onMessage: (event) => {
           if (event.eventName === 'CONTENT_LOADED') {
+            host.dataset.quickContentStage = event.eventName
             loaded = true
             if (experience) finish('rendered')
           }
           if (event.eventName === 'ERROR_OCCURRED') {
+            host.dataset.quickContentStage = event.eventName
             if (!finished) finish('error')
             else {
               chat.current = null

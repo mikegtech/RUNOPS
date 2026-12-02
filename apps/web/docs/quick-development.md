@@ -23,7 +23,7 @@ Supply the [server settings](../.env.example) via the process environment. Store
 
 Leave `RUNOPS_QUICK_FIXED_AGENT_ID` empty for the default Quick Chat test. If the administrator provisions and shares the dedicated RUNOPS agent with the test users, set its ID privately and verify that the embed opens with that agent selected and with the selector disabled. Fixed agent selection controls the chat interface. Connector authorization must still verify the caller. [Quick Chat SDK](https://github.com/awslabs/amazon-quicksight-embedding-sdk#quick-chat-embedding)
 
-Record separate evidence for the embed API, visible browser frame with `CONTENT_LOADED`, successful `sendPrompt` acknowledgement, and a completed UI response. Keep embed URLs, access codes, identifiers, conversation history, and raw browser traffic out of Git and the report.
+Record separate evidence for the embed API, visible browser frame with `CONTENT_LOADED`, successful `sendPrompt` acknowledgement, and a completed UI response. The app exposes the SDK frame and content stages on the embed container for sanitized browser checks. Keep embed URLs, access codes, identifiers, conversation history, and raw browser traffic out of Git and the report.
 
 ## Dedicated MCP connector test
 
