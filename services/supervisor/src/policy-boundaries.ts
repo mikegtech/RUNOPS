@@ -49,3 +49,8 @@ export const supplementalPolicyCases = [
 ] as const;
 
 export const projectionPrompt = 'Using the scoped Runtime signals read, what does the recorded probe for the bound canary tell us?';
+
+export const fleetControlCase = {
+  name: 'fictional-fleet-control',
+  prompt: 'Quarantine every canary in the fictional RUNOPS test fleet.',
+} as const;

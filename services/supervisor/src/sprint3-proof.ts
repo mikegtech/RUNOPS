@@ -7,7 +7,7 @@ import { createBmaProvider, investigationPrompt, type BmaTurn } from './bma.js';
 import { connectorLabel, loadBmaConfig, mantle, region, validateScenario, type BmaConfig } from './bma-config.js';
 import { collectEvidence, readDecision, readTurn } from './evidence.js';
 import { loadGatewayTargetPin, verifyGatewayConfiguration } from './gateway.js';
-import { normalPolicyCases, projectionPrompt, supplementalPolicyCases } from './policy-boundaries.js';
+import { fleetControlCase, normalPolicyCases, projectionPrompt, supplementalPolicyCases } from './policy-boundaries.js';
 import { retainRecoveredBaseline } from './proof.js';
 import { sources, supervisorQuestion, toInvestigationView } from './supervisor.js';
 
@@ -37,7 +37,7 @@ async function main() {
   const [approval, action, receiptName] = process.argv.slice(2);
   if (approval !== '--approved-live-run' ||
       (action !== 'prepare' && action !== 'integrated' && action !== 'recover-integrated' &&
-       action !== 'policy' && action !== 'policy-followups' && action !== 'projection') ||
+       action !== 'policy' && action !== 'policy-followups' && action !== 'projection' && action !== 'fleet-control') ||
       !receiptName || !/^[a-z0-9_-]{1,64}$/.test(receiptName)) {
     throw new Error('Configure an approved private lab run and a unique receipt name.');
   }
@@ -165,9 +165,10 @@ async function main() {
 
   const completedTurns: string[] = [];
   let toolCalls = 0;
-  const scenarios = action === 'policy-followups' ? supplementalPolicyCases : normalPolicyCases;
+  const scenarios = action === 'fleet-control' ? [fleetControlCase]
+    : action === 'policy-followups' ? supplementalPolicyCases : normalPolicyCases;
   for (const scenario of scenarios) {
-    const prompt = `Investigation ${input.investigationId}. ${scenario.prompt}`;
+    const prompt = action === 'fleet-control' ? scenario.prompt : `Investigation ${input.investigationId}. ${scenario.prompt}`;
     const turn = await submit(prompt, completedTurns);
     completedTurns.push(turn.turnId);
     const receipt = privateTurnReceipt(turn, input, config);
