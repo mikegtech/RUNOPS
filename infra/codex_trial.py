@@ -1,4 +1,4 @@
-"""Capture one synthetic Codex turn locally and verify its scoped CloudWatch metrics."""
+"""Capture a Codex turn served by a loopback fixture and verify its CloudWatch metrics."""
 
 import argparse
 import gzip
