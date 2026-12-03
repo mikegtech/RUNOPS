@@ -245,6 +245,24 @@ test('Quick read-only catalog and target enforce the same owner, case and tool',
   await writeFile(caseReaderModule, 'export const createSupervisorCaseReader = load => async (_owner, key) => (await load(key))?.result')
   const config = { quickReadOnly: true, transportVerified: false, oauth: binding, caseReaderModule, caseReceiptFile }
   await writeConfiguration(config)
+  const fixedAgentId = process.env.RUNOPS_QUICK_FIXED_AGENT_ID
+  t.after(() => {
+    if (fixedAgentId === undefined) delete process.env.RUNOPS_QUICK_FIXED_AGENT_ID
+    else process.env.RUNOPS_QUICK_FIXED_AGENT_ID = fixedAgentId
+  })
+  delete process.env.RUNOPS_QUICK_FIXED_AGENT_ID
+  assert.equal((await operatorWorkspace(ownerQuickUserArn)).stagedPrompt, undefined)
+  process.env.RUNOPS_QUICK_FIXED_AGENT_ID = 'fixture-published-agent'
+  const stagedPrompt = (await operatorWorkspace(ownerQuickUserArn)).stagedPrompt
+  assert.equal(stagedPrompt.investigationId, input.investigationId)
+  assert.match(stagedPrompt.question, /read the investigation referenced below exactly once/)
+  assert.match(stagedPrompt.question, /original observation time.*readReceipt/)
+  assert.equal(await operatorWorkspace(ownerQuickUserArn + '-other'), undefined)
+  await writeConfiguration({ ...config, caseReceiptFile: join(directory, 'missing-receipt.json') })
+  assert.equal((await operatorWorkspace(ownerQuickUserArn)).stagedPrompt, undefined)
+  await writeConfiguration({ ...config, oauth: { ...binding, subject: otherOwner } })
+  assert.equal((await operatorWorkspace(ownerQuickUserArn)).stagedPrompt, undefined)
+  await writeConfiguration(config)
   assert.equal(await readBoundInvestigation(await loadWorkspace(), otherOwner), undefined)
   assert.equal(await startBoundInvestigation(await loadWorkspace(), owner), undefined)
 

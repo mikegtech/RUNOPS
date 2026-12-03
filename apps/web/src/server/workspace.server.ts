@@ -8,6 +8,7 @@ import { loadManagedRuntime, type ManagedModules } from './managed-runtime.serve
 import { privateJson } from './private-json.server.ts'
 
 export const approvedQuestion = 'What does the current evidence indicate for the RUNOPS demonstration workload?'
+const retainedReadQuestion = 'Use the RUNOPS Investigations connector to read the investigation referenced below exactly once. Return the status, source, original observation time, evidence references and their observation times, and readReceipt. If the read fails, report the error and stop.'
 const refPattern = /^[a-zA-Z0-9_-]{1,80}$/
 const caseStatuses = ['accepted', 'collecting', 'recommendation_ready', 'blocked', 'closed']
 const evidenceSources = ['registry', 'cloudwatch', 'knowledge']
@@ -276,13 +277,19 @@ export async function operatorWorkspace(ownerQuickUserArn: string, requestOrigin
   const [fleet, progress, retained] = await Promise.all([
     readFleet(config), broker?.read().catch((): ManagedProgress => ({ execution: 'uncertain' })), readCase(config),
   ])
+  let question: string | undefined
+  if (config.quickReadOnly) {
+    if (process.env.RUNOPS_QUICK_FIXED_AGENT_ID && ownsQuickCase(config, config.ownerSubject)
+      && retained?.source === 'retained_live_bma') question = retainedReadQuestion
+  } else if (await broker?.ready().catch(() => false)) {
+    question = approvedQuestion
+  }
   return {
     fleet,
     localReadOnlyPreview: config.localReadOnlyPreview ? true : undefined,
     investigation: progress ? managedProjection(progress, config.boundCase) : retained,
     retainedInvestigation: progress && retained?.source === 'retained_live_bma' ? retained : undefined,
-    stagedPrompt: await broker?.ready().catch(() => false)
-      ? { investigationId: config.boundCase.investigationId, question: approvedQuestion } : undefined,
+    stagedPrompt: question ? { investigationId: config.boundCase.investigationId, question } : undefined,
   }
 }
 
