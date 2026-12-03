@@ -10,7 +10,7 @@ const discoveryMethods = new Set(['initialize', 'notifications/initialized', 'pi
   'resources/list', 'resources/templates/list'])
 
 type Audit = (outcome: Record<string, string | number | boolean>) => void
-type TargetScope = { subject: string; investigationId: string }
+type TargetScope = { subject: string; investigationId: string; gatewayResource: string }
 
 function header(headers: unknown, name: string) {
   const matching = Object.entries(record(headers) ?? {}).filter(([key]) => key.toLowerCase() === name)
@@ -28,7 +28,7 @@ function forwardHeaders(headers: unknown) {
 function signedProof(scope: TargetScope, key: KeyObject) {
   const iat = Math.floor(Date.now() / 1000)
   const data = Buffer.from(JSON.stringify({
-    v: 1, sub: scope.subject, tool: quickReadGatewayTool, investigationId: scope.investigationId,
+    v: 2, sub: scope.subject, tool: quickReadGatewayTool, investigationId: scope.investigationId, aud: scope.gatewayResource,
     jti: randomUUID(), iat, exp: iat + proofLifetime,
   }))
   return data.toString('base64url') + '.' + sign(null, data, key).toString('base64url')
@@ -42,7 +42,7 @@ function verifyProof(encoded: string | undefined, scope: TargetScope, key: KeyOb
     if (!verify(null, data, key, Buffer.from(digest, 'base64url'))) return
     const proof = record(JSON.parse(data.toString()))
     const now = Math.floor(Date.now() / 1000)
-    if (!proof || proof.v !== 1 || proof.sub !== scope.subject || proof.tool !== quickReadGatewayTool
+    if (!proof || proof.v !== 2 || proof.sub !== scope.subject || proof.tool !== quickReadGatewayTool || proof.aud !== scope.gatewayResource
       || proof.investigationId !== scope.investigationId || typeof proof.jti !== 'string'
       || !/^[0-9a-f-]{36}$/.test(proof.jti) || typeof proof.iat !== 'number' || !Number.isInteger(proof.iat)
       || proof.iat > now || proof.exp !== proof.iat + proofLifetime || proof.exp <= now) return
@@ -64,7 +64,11 @@ function reject(id: unknown, audit: Audit, reason: string, tokenCheck?: string) 
   } })
 }
 
-export function createQuickReadInterceptor(binding: QuickBinding, investigationId: string, signingKey: KeyObject, audit: Audit) {
+export function createQuickReadInterceptor(binding: QuickBinding, investigationId: string, signingKey: KeyObject, audit: Audit,
+  allowMissingAudience = false) {
+  if (allowMissingAudience && binding.scope !== 'runops-investigations/invoke') {
+    throw new Error('The Quick compatibility policy requires the dedicated invoke scope.')
+  }
   return async (event: unknown) => {
     const input = record(event)
     const mcp = record(input?.mcp)
@@ -83,7 +87,10 @@ export function createQuickReadInterceptor(binding: QuickBinding, investigationI
     }
 
     let tokenCheck: string | undefined
-    const subject = await authorizeQuickBearer(header(request?.headers, 'authorization'), binding, reason => { tokenCheck = reason })
+    const subject = await authorizeQuickBearer(header(request?.headers, 'authorization'), binding, {
+      allowMissingAudience,
+      onDenied: reason => { tokenCheck = reason },
+    })
     if (!subject) return reject(body.id, audit, 'operator_token', tokenCheck)
     const headers = forwardHeaders(request?.headers)
     if (body.method === 'tools/call') {
@@ -91,7 +98,7 @@ export function createQuickReadInterceptor(binding: QuickBinding, investigationI
       if (params?.name !== quickReadGatewayTool || !quickCaseMatches(params.arguments, investigationId)) {
         return reject(body.id, audit, 'tool_or_case')
       }
-      headers[quickProofHeader] = signedProof({ subject, investigationId }, signingKey)
+      headers[quickProofHeader] = signedProof({ subject, investigationId, gatewayResource: binding.audience }, signingKey)
     } else if (typeof body.method !== 'string' || !discoveryMethods.has(body.method)) {
       return reject(body.id, audit, 'method')
     }
@@ -123,7 +130,8 @@ export function createQuickReadTarget(scope: TargetScope, verificationKey: KeyOb
     }
     try {
       const config = await workspace()
-      if (!config?.quickReadOnly || config.ownerSubject !== scope.subject || config.boundCase.investigationId !== scope.investigationId) {
+      if (!config?.quickReadOnly || config.ownerSubject !== scope.subject || config.oauth?.audience !== scope.gatewayResource
+        || config.boundCase.investigationId !== scope.investigationId) {
         return unavailable
       }
       if (!await claimReceipt(proof.receipt, proof.expiresAt)) {

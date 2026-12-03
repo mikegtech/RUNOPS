@@ -41,9 +41,9 @@ async function prepare() {
   }), { mode: 0o600, flag: 'wx' })
   process.env.RUNOPS_WORKSPACE_FILE = configPath
   const workspace = await loadWorkspace()
-  if (!workspace?.ownerSubject) throw new Error('The private RUNOPS mapping is unavailable.')
+  if (!workspace?.ownerSubject || !workspace.oauth) throw new Error('The private RUNOPS mapping is unavailable.')
   return createQuickReadTarget({
-    subject: workspace.ownerSubject, investigationId: workspace.boundCase.investigationId,
+    subject: workspace.ownerSubject, investigationId: workspace.boundCase.investigationId, gatewayResource: workspace.oauth.audience,
   }, verificationKey, claimReceipt, outcome => console.info(JSON.stringify(outcome)))
 }
 

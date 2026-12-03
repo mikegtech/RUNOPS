@@ -8,4 +8,5 @@ const signingKey = createPrivateKey({
   type: 'pkcs8',
 })
 
-export const handler = createQuickReadInterceptor(binding, investigationId, signingKey, outcome => console.info(JSON.stringify(outcome)))
+export const handler = createQuickReadInterceptor(binding, investigationId, signingKey,
+  outcome => console.info(JSON.stringify(outcome)), process.env.RUNOPS_QUICK_READ_ALLOW_MISSING_AUDIENCE === 'true')

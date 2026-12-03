@@ -37,7 +37,10 @@ function verificationDenial(error: unknown): BearerDenial {
 }
 
 export async function authorizeQuickBearer(bearer: string | null | undefined, binding: QuickBinding,
-  onDenied?: (reason: BearerDenial) => void) {
+  { allowMissingAudience = false, onDenied }: {
+    allowMissingAudience?: boolean
+    onDenied?: (reason: BearerDenial) => void
+  } = {}) {
   const deny = (reason: BearerDenial) => {
     onDenied?.(reason)
     return undefined
@@ -50,9 +53,10 @@ export async function authorizeQuickBearer(bearer: string | null | undefined, bi
   issuerKeys.set(issuer, keys)
   try {
     const { payload } = await jwtVerify(token, keys, {
-      issuer, audience, subject, algorithms: ['RS256'], requiredClaims: ['exp', 'iat'],
+      issuer, subject, algorithms: ['RS256'], requiredClaims: ['exp', 'iat'],
+      ...(allowMissingAudience ? {} : { audience }),
     })
-    if (payload.aud !== audience) return deny('audience_mismatch')
+    if (payload.aud !== undefined && payload.aud !== audience) return deny('audience_mismatch')
     if (payload.client_id !== clientId) return deny('client_mismatch')
     if (payload.token_use !== 'access') return deny('token_type')
     if (typeof payload.scope !== 'string' || !payload.scope.split(' ').includes(scope)) return deny('scope_mismatch')
