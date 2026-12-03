@@ -292,14 +292,21 @@ test('Quick read-only catalog and target enforce the same owner, case and tool',
   }
   const catalog = incoming(mcpBody('tools/list'))
   const forwardedCatalog = (await intercept(catalog)).mcp.transformedGatewayRequest
-  assert.deepEqual(forwardedCatalog.headers, { 'content-type': 'application/json' })
+  assert.deepEqual(forwardedCatalog, { body: catalog.mcp.gatewayRequest.body })
+  assert.deepEqual(audit.at(-1), { event: 'quick_read_handshake_request', method: 'tools/list', protocolVersion: 'unreported' })
   catalog.mcp.gatewayResponse = { statusCode: 200, body: { result: { tools: [{ name: quickReadGatewayTool }] } } }
-  await intercept(catalog)
+  assert.deepEqual((await intercept(catalog)).mcp, { transformedGatewayResponse: catalog.mcp.gatewayResponse })
   assert.deepEqual(audit.at(-1), { event: 'quick_read_discovery', httpStatus: 200, toolCount: 1, exactReadTool: true })
+
+  const initialized = incoming({ jsonrpc: '2.0', method: 'notifications/initialized' })
+  initialized.mcp.gatewayResponse = { statusCode: 202, body: null, headers: {} }
+  assert.deepEqual((await intercept(initialized)).mcp, { transformedGatewayResponse: { statusCode: 202, body: null } })
+  assert.deepEqual(audit.at(-1), { event: 'quick_read_handshake_response', method: 'notifications/initialized',
+    httpStatus: 202, protocolVersion: 'unreported', mcpError: false })
 
   const proofHeaders = (await intercept(incoming(tool(args)))).mcp.transformedGatewayRequest.headers
   assert.ok(proofHeaders[quickProofHeader])
-  assert.equal(Object.keys(proofHeaders).some(key => key.toLowerCase() === 'authorization'), false)
+  assert.deepEqual(Object.keys(proofHeaders), [quickProofHeader])
   const context = (headers, name = quickReadGatewayTool, encoded = false) => ({ clientContext: { custom: {
     bedrockAgentCoreMessageVersion: '1.0', bedrockAgentCoreToolName: name,
     bedrockAgentCorePropagatedHeaders: encoded ? JSON.stringify(headers) : headers,

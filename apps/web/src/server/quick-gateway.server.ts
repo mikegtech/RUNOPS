@@ -8,6 +8,7 @@ export const quickProofHeader = 'x-runops-read-proof'
 const proofLifetime = 20
 const discoveryMethods = new Set(['initialize', 'notifications/initialized', 'ping', 'tools/list', 'prompts/list',
   'resources/list', 'resources/templates/list'])
+const mcpVersions = new Set(['2025-03-26', '2025-06-18', '2025-11-25', '2026-07-28'])
 
 type Audit = (outcome: Record<string, string | number | boolean>) => void
 type TargetScope = { subject: string; investigationId: string; gatewayResource: string }
@@ -17,12 +18,8 @@ function header(headers: unknown, name: string) {
   if (matching.length === 1 && typeof matching[0][1] === 'string') return matching[0][1]
 }
 
-function forwardHeaders(headers: unknown) {
-  return Object.fromEntries(['accept', 'content-type', 'mcp-protocol-version', 'mcp-session-id']
-    .flatMap(name => {
-      const value = header(headers, name)
-      return value ? [[name, value]] : []
-    }))
+function protocolVersion(value: unknown) {
+  return typeof value === 'string' && mcpVersions.has(value) ? value : 'unreported'
 }
 
 function signedProof(scope: TargetScope, key: KeyObject) {
@@ -77,13 +74,23 @@ export function createQuickReadInterceptor(binding: QuickBinding, investigationI
     if (input?.interceptorInputVersion !== '1.0' || !body || body.jsonrpc !== '2.0') return reject(body?.id, audit, 'invalid_request')
     const observed = record(mcp?.gatewayResponse)
     if (observed) {
+      const result = record(record(observed.body)?.result)
+      const status = typeof observed.statusCode === 'number' ? observed.statusCode : 0
+      if (body.method === 'initialize' || body.method === 'notifications/initialized') {
+        audit({ event: 'quick_read_handshake_response', method: body.method, httpStatus: status,
+          protocolVersion: protocolVersion(result?.protocolVersion), mcpError: Boolean(record(observed.body)?.error) })
+      }
       if (body.method === 'tools/list') {
-        const result = record(record(observed.body)?.result)
         const tools = Array.isArray(result?.tools) ? result.tools : undefined
-        audit({ event: 'quick_read_discovery', httpStatus: typeof observed.statusCode === 'number' ? observed.statusCode : 0,
+        audit({ event: 'quick_read_discovery', httpStatus: status,
           toolCount: tools?.length ?? -1, exactReadTool: tools?.length === 1 && record(tools[0])?.name === quickReadGatewayTool })
       }
-      return response({ transformedGatewayResponse: observed })
+      // Use the MCP pass-through envelope. Leave the Gateway's transport
+      // headers alone, including those on bodyless notifications.
+      return response({ transformedGatewayResponse: {
+        statusCode: status || 200,
+        body: observed.body === undefined ? {} : observed.body,
+      } })
     }
 
     let tokenCheck: string | undefined
@@ -92,17 +99,22 @@ export function createQuickReadInterceptor(binding: QuickBinding, investigationI
       onDenied: reason => { tokenCheck = reason },
     })
     if (!subject) return reject(body.id, audit, 'operator_token', tokenCheck)
-    const headers = forwardHeaders(request?.headers)
     if (body.method === 'tools/call') {
       const params = record(body.params)
       if (params?.name !== quickReadGatewayTool || !quickCaseMatches(params.arguments, investigationId)) {
         return reject(body.id, audit, 'tool_or_case')
       }
-      headers[quickProofHeader] = signedProof({ subject, investigationId, gatewayResource: binding.audience }, signingKey)
-    } else if (typeof body.method !== 'string' || !discoveryMethods.has(body.method)) {
+      const proof = signedProof({ subject, investigationId, gatewayResource: binding.audience }, signingKey)
+      return response({ transformedGatewayRequest: { body, headers: { [quickProofHeader]: proof } } })
+    }
+    if (typeof body.method !== 'string' || !discoveryMethods.has(body.method)) {
       return reject(body.id, audit, 'method')
     }
-    return response({ transformedGatewayRequest: { body, headers } })
+    if (body.method === 'initialize' || body.method === 'notifications/initialized' || body.method === 'tools/list') {
+      audit({ event: 'quick_read_handshake_request', method: body.method,
+        protocolVersion: protocolVersion(record(body.params)?.protocolVersion) })
+    }
+    return response({ transformedGatewayRequest: { body } })
   }
 }
 
