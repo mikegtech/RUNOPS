@@ -254,9 +254,9 @@ test('Quick read-only catalog and target enforce the same owner, case and tool',
     assert.equal(String(url), binding.issuer + '/.well-known/jwks.json')
     return Response.json({ keys: [{ ...jwk, kid: 'quick-read-rsa', alg: 'RS256' }] })
   })
-  const credential = (subject = owner, kind = 'access') => new SignJWT({
-    client_id: clientId, scope: binding.scope, token_use: kind,
-  }).setProtectedHeader({ alg: 'RS256', kid: 'quick-read-rsa' }).setSubject(subject).setAudience(audience)
+  const credential = (subject = owner, kind = 'access', tokenAudience = audience) => new SignJWT({
+    client_id: clientId, scope: binding.scope, token_use: kind, ...(tokenAudience ? { aud: tokenAudience } : {}),
+  }).setProtectedHeader({ alg: 'RS256', kid: 'quick-read-rsa' }).setSubject(subject)
     .setIssuer(binding.issuer).setIssuedAt().setExpirationTime('2m').sign(jwt.privateKey)
   const bearer = 'Bearer ' + await credential()
   const mcpBody = (method, params) => ({ jsonrpc: '2.0', id: 1, method, params })
@@ -279,8 +279,13 @@ test('Quick read-only catalog and target enforce the same owner, case and tool',
     gatewayRequest: { body, headers: { Authorization: authorization, [quickProofHeader]: 'caller-proof', 'content-type': 'application/json' } },
   } })
   const tool = (arguments_, name = quickReadGatewayTool) => mcpBody('tools/call', { name, arguments: arguments_ })
-  for (const token of ['', 'Bearer ' + await credential(otherOwner), 'Bearer ' + await credential(owner, 'id')]) {
+  for (const [token, check] of [['', 'bearer_missing'], ['not-bearer', 'bearer_format'],
+    ['Bearer ' + await credential(otherOwner), 'subject_mismatch'],
+    ['Bearer ' + await credential(owner, 'id'), 'token_type'],
+    ['Bearer ' + await credential(owner, 'access', null), 'audience_missing'],
+    ['Bearer ' + await credential(owner, 'access', 'https://other.example.test/'), 'audience_mismatch']]) {
     assert.equal((await intercept(incoming(tool(args), token))).mcp.transformedGatewayResponse.statusCode, 403)
+    assert.equal(audit.at(-1).tokenCheck, check)
   }
   for (const body of [tool({ investigationId: 'unassigned' }), tool(args, 'runops-read___runops_start_investigation')]) {
     assert.equal((await intercept(incoming(body))).mcp.transformedGatewayResponse.statusCode, 403)

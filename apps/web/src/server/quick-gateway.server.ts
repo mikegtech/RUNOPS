@@ -56,8 +56,8 @@ function response(mcp: object) {
   return { interceptorOutputVersion: '1.0', mcp }
 }
 
-function reject(id: unknown, audit: Audit, reason: string) {
-  audit({ event: 'quick_read_ingress_denied', reason })
+function reject(id: unknown, audit: Audit, reason: string, tokenCheck?: string) {
+  audit({ event: 'quick_read_ingress_denied', reason, ...(tokenCheck ? { tokenCheck } : {}) })
   return response({ transformedGatewayResponse: {
     statusCode: 403, body: { jsonrpc: '2.0', id: typeof id === 'string' || typeof id === 'number' ? id : null,
       error: { code: -32000, message: 'The investigation is unavailable.' } },
@@ -82,8 +82,9 @@ export function createQuickReadInterceptor(binding: QuickBinding, investigationI
       return response({ transformedGatewayResponse: observed })
     }
 
-    const subject = await authorizeQuickBearer(header(request?.headers, 'authorization'), binding)
-    if (!subject) return reject(body.id, audit, 'operator_token')
+    let tokenCheck: string | undefined
+    const subject = await authorizeQuickBearer(header(request?.headers, 'authorization'), binding, reason => { tokenCheck = reason })
+    if (!subject) return reject(body.id, audit, 'operator_token', tokenCheck)
     const headers = forwardHeaders(request?.headers)
     if (body.method === 'tools/call') {
       const params = record(body.params)
