@@ -1,0 +1,142 @@
+import { randomUUID, sign, verify, type KeyObject } from 'node:crypto'
+import { authorizeQuickBearer, quickCaseMatches, quickInvestigationResult, quickReadTool } from './quick-mcp.server.ts'
+import { loadWorkspace, readBoundInvestigation, record, type QuickBinding } from './workspace.server.ts'
+
+export const quickReadTargetName = 'runops-read'
+export const quickReadGatewayTool = `${quickReadTargetName}___${quickReadTool.name}`
+export const quickProofHeader = 'x-runops-read-proof'
+const proofLifetime = 20
+const discoveryMethods = new Set(['initialize', 'notifications/initialized', 'ping', 'tools/list', 'prompts/list',
+  'resources/list', 'resources/templates/list'])
+
+type Audit = (outcome: Record<string, string | number | boolean>) => void
+type TargetScope = { subject: string; investigationId: string }
+
+function header(headers: unknown, name: string) {
+  const matching = Object.entries(record(headers) ?? {}).filter(([key]) => key.toLowerCase() === name)
+  if (matching.length === 1 && typeof matching[0][1] === 'string') return matching[0][1]
+}
+
+function forwardHeaders(headers: unknown) {
+  return Object.fromEntries(['accept', 'content-type', 'mcp-protocol-version', 'mcp-session-id']
+    .flatMap(name => {
+      const value = header(headers, name)
+      return value ? [[name, value]] : []
+    }))
+}
+
+function signedProof(scope: TargetScope, key: KeyObject) {
+  const iat = Math.floor(Date.now() / 1000)
+  const data = Buffer.from(JSON.stringify({
+    v: 1, sub: scope.subject, tool: quickReadGatewayTool, investigationId: scope.investigationId,
+    jti: randomUUID(), iat, exp: iat + proofLifetime,
+  }))
+  return data.toString('base64url') + '.' + sign(null, data, key).toString('base64url')
+}
+
+function verifyProof(encoded: string | undefined, scope: TargetScope, key: KeyObject) {
+  if (!encoded || encoded.length > 1800 || !/^[\w-]+\.[\w-]+$/.test(encoded)) return
+  try {
+    const [raw, digest] = encoded.split('.')
+    const data = Buffer.from(raw, 'base64url')
+    if (!verify(null, data, key, Buffer.from(digest, 'base64url'))) return
+    const proof = record(JSON.parse(data.toString()))
+    const now = Math.floor(Date.now() / 1000)
+    if (!proof || proof.v !== 1 || proof.sub !== scope.subject || proof.tool !== quickReadGatewayTool
+      || proof.investigationId !== scope.investigationId || typeof proof.jti !== 'string'
+      || !/^[0-9a-f-]{36}$/.test(proof.jti) || typeof proof.iat !== 'number' || !Number.isInteger(proof.iat)
+      || proof.iat > now || proof.exp !== proof.iat + proofLifetime || proof.exp <= now) return
+    return { receipt: proof.jti, expiresAt: proof.exp }
+  } catch {
+    return
+  }
+}
+
+function response(mcp: object) {
+  return { interceptorOutputVersion: '1.0', mcp }
+}
+
+function reject(id: unknown, audit: Audit, reason: string) {
+  audit({ event: 'quick_read_ingress_denied', reason })
+  return response({ transformedGatewayResponse: {
+    statusCode: 403, body: { jsonrpc: '2.0', id: typeof id === 'string' || typeof id === 'number' ? id : null,
+      error: { code: -32000, message: 'The investigation is unavailable.' } },
+  } })
+}
+
+export function createQuickReadInterceptor(binding: QuickBinding, investigationId: string, signingKey: KeyObject, audit: Audit) {
+  return async (event: unknown) => {
+    const input = record(event)
+    const mcp = record(input?.mcp)
+    const request = record(mcp?.gatewayRequest)
+    const body = record(request?.body)
+    if (input?.interceptorInputVersion !== '1.0' || !body || body.jsonrpc !== '2.0') return reject(body?.id, audit, 'invalid_request')
+    const observed = record(mcp?.gatewayResponse)
+    if (observed) {
+      if (body.method === 'tools/list') {
+        const result = record(record(observed.body)?.result)
+        const tools = Array.isArray(result?.tools) ? result.tools : undefined
+        audit({ event: 'quick_read_discovery', httpStatus: typeof observed.statusCode === 'number' ? observed.statusCode : 0,
+          toolCount: tools?.length ?? -1, exactReadTool: tools?.length === 1 && record(tools[0])?.name === quickReadGatewayTool })
+      }
+      return response({ transformedGatewayResponse: observed })
+    }
+
+    const subject = await authorizeQuickBearer(header(request?.headers, 'authorization'), binding)
+    if (!subject) return reject(body.id, audit, 'operator_token')
+    const headers = forwardHeaders(request?.headers)
+    if (body.method === 'tools/call') {
+      const params = record(body.params)
+      if (params?.name !== quickReadGatewayTool || !quickCaseMatches(params.arguments, investigationId)) {
+        return reject(body.id, audit, 'tool_or_case')
+      }
+      headers[quickProofHeader] = signedProof({ subject, investigationId }, signingKey)
+    } else if (typeof body.method !== 'string' || !discoveryMethods.has(body.method)) {
+      return reject(body.id, audit, 'method')
+    }
+    return response({ transformedGatewayRequest: { body, headers } })
+  }
+}
+
+function propagatedHeaders(value: unknown) {
+  if (typeof value !== 'string') return record(value)
+  if (value.length > 8000) return
+  try {
+    return record(JSON.parse(value))
+  } catch {
+    return
+  }
+}
+
+export function createQuickReadTarget(scope: TargetScope, verificationKey: KeyObject,
+  claimReceipt: (receipt: string, expiresAt: number) => Promise<boolean>, audit: Audit,
+  workspace: typeof loadWorkspace = loadWorkspace) {
+  return async (input: unknown, context: unknown) => {
+    const custom = record(record(record(context)?.clientContext)?.custom)
+    const unavailable = { error: 'The investigation is unavailable.' }
+    const proof = verifyProof(header(propagatedHeaders(custom?.bedrockAgentCorePropagatedHeaders), quickProofHeader), scope, verificationKey)
+    if (custom?.bedrockAgentCoreMessageVersion !== '1.0' || custom.bedrockAgentCoreToolName !== quickReadGatewayTool
+      || !quickCaseMatches(input, scope.investigationId) || !proof) {
+      audit({ event: 'quick_read_target_denied', reason: 'tool_case_or_proof' })
+      return unavailable
+    }
+    try {
+      const config = await workspace()
+      if (!config?.quickReadOnly || config.ownerSubject !== scope.subject || config.boundCase.investigationId !== scope.investigationId) {
+        return unavailable
+      }
+      if (!await claimReceipt(proof.receipt, proof.expiresAt)) {
+        audit({ event: 'quick_read_target_denied', reason: 'replay' })
+        return unavailable
+      }
+      const result = await readBoundInvestigation(config, scope.subject)
+      if (!result || result.source !== 'retained_live_bma' || !result.view.evidence.length) return unavailable
+      audit({ event: 'quick_read_returned', receipt: proof.receipt, source: result.source,
+        status: result.view.status, evidenceCount: result.view.evidence.length })
+      return { ...quickInvestigationResult(result), readReceipt: proof.receipt }
+    } catch {
+      audit({ event: 'quick_read_target_unavailable' })
+      return unavailable
+    }
+  }
+}
