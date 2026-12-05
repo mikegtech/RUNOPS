@@ -29,5 +29,5 @@ export interface WorkspaceView {
   localReadOnlyPreview?: true
   investigation?: WorkspaceInvestigation
   retainedInvestigation?: WorkspaceInvestigation
-  stagedPrompt?: { investigationId: string; question: string }
+  stagedPrompt?: { investigationId: string; question: string; requiresTicket?: true }
 }

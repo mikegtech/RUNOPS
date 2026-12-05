@@ -1,5 +1,6 @@
 import { randomUUID, sign, verify, type KeyObject } from 'node:crypto'
 import { authorizeQuickBearer, quickCaseMatches, quickInvestigationResult, quickReadTool } from './quick-mcp.server.ts'
+import { validShowcaseTicket } from './showcase-case.server.ts'
 import { loadWorkspace, readBoundInvestigation, record, type QuickBinding } from './workspace.server.ts'
 
 export const quickReadTargetName = 'runops-read'
@@ -11,7 +12,7 @@ const discoveryMethods = new Set(['initialize', 'notifications/initialized', 'pi
 const mcpVersions = new Set(['2025-03-26', '2025-06-18', '2025-11-25', '2026-07-28'])
 
 type Audit = (outcome: Record<string, string | number | boolean>) => void
-type TargetScope = { subject: string; investigationId: string; gatewayResource: string }
+type TargetScope = { subject: string; investigationId: string; gatewayResource: string; ticket?: string }
 
 function header(headers: unknown, name: string) {
   const matching = Object.entries(record(headers) ?? {}).filter(([key]) => key.toLowerCase() === name)
@@ -26,7 +27,7 @@ function signedProof(scope: TargetScope, key: KeyObject) {
   const iat = Math.floor(Date.now() / 1000)
   const data = Buffer.from(JSON.stringify({
     v: 2, sub: scope.subject, tool: quickReadGatewayTool, investigationId: scope.investigationId, aud: scope.gatewayResource,
-    jti: randomUUID(), iat, exp: iat + proofLifetime,
+    ticket: scope.ticket, jti: randomUUID(), iat, exp: iat + proofLifetime,
   }))
   return data.toString('base64url') + '.' + sign(null, data, key).toString('base64url')
 }
@@ -40,7 +41,7 @@ function verifyProof(encoded: string | undefined, scope: TargetScope, key: KeyOb
     const proof = record(JSON.parse(data.toString()))
     const now = Math.floor(Date.now() / 1000)
     if (!proof || proof.v !== 2 || proof.sub !== scope.subject || proof.tool !== quickReadGatewayTool || proof.aud !== scope.gatewayResource
-      || proof.investigationId !== scope.investigationId || typeof proof.jti !== 'string'
+      || proof.investigationId !== scope.investigationId || proof.ticket !== scope.ticket || typeof proof.jti !== 'string'
       || !/^[0-9a-f-]{36}$/.test(proof.jti) || typeof proof.iat !== 'number' || !Number.isInteger(proof.iat)
       || proof.iat > now || proof.exp !== proof.iat + proofLifetime || proof.exp <= now) return
     return { receipt: proof.jti, expiresAt: proof.exp }
@@ -66,6 +67,21 @@ export function createQuickReadInterceptor(binding: QuickBinding, investigationI
   if (allowMissingAudience && binding.scope !== 'runops-investigations/invoke') {
     throw new Error('The Quick compatibility policy requires the dedicated invoke scope.')
   }
+  return readInterceptor(binding, investigationId, signingKey, audit, 'legacy', allowMissingAudience)
+}
+
+export function createShowcaseReadInterceptor(binding: QuickBinding, investigationId: string, signingKey: KeyObject, audit: Audit) {
+  return readInterceptor(binding, investigationId, signingKey, audit, 'showcase', false)
+}
+
+function ticketArgument(value: unknown, investigationId: string) {
+  const args = record(value)
+  if (args && Object.keys(args).length === 2 && args.investigationId === investigationId && typeof args.readTicket === 'string'
+    && validShowcaseTicket.test(args.readTicket)) return args.readTicket
+}
+
+function readInterceptor(binding: QuickBinding, investigationId: string, signingKey: KeyObject, audit: Audit,
+  mode: 'legacy' | 'showcase', allowMissingAudience: boolean) {
   return async (event: unknown) => {
     const input = record(event)
     const mcp = record(input?.mcp)
@@ -101,10 +117,12 @@ export function createQuickReadInterceptor(binding: QuickBinding, investigationI
     if (!subject) return reject(body.id, audit, 'operator_token', tokenCheck)
     if (body.method === 'tools/call') {
       const params = record(body.params)
-      if (params?.name !== quickReadGatewayTool || !quickCaseMatches(params.arguments, investigationId)) {
+      const ticket = mode === 'showcase' ? ticketArgument(params?.arguments, investigationId) : undefined
+      const caseMatches = mode === 'showcase' ? Boolean(ticket) : quickCaseMatches(params?.arguments, investigationId)
+      if (params?.name !== quickReadGatewayTool || !caseMatches) {
         return reject(body.id, audit, 'tool_or_case')
       }
-      const proof = signedProof({ subject, investigationId, gatewayResource: binding.audience }, signingKey)
+      const proof = signedProof({ subject, investigationId, gatewayResource: binding.audience, ticket }, signingKey)
       return response({ transformedGatewayRequest: { body, headers: { [quickProofHeader]: proof } } })
     }
     if (typeof body.method !== 'string' || !discoveryMethods.has(body.method)) {
@@ -131,26 +149,40 @@ function propagatedHeaders(value: unknown) {
 export function createQuickReadTarget(scope: TargetScope, verificationKey: KeyObject,
   claimReceipt: (receipt: string, expiresAt: number) => Promise<boolean>, audit: Audit,
   workspace: typeof loadWorkspace = loadWorkspace) {
+  return readTarget(scope, verificationKey, audit, 'legacy', async proof => {
+    const config = await workspace()
+    if (!config?.quickReadOnly || config.ownerSubject !== scope.subject || config.oauth?.audience !== scope.gatewayResource
+      || config.boundCase.investigationId !== scope.investigationId) return
+    if (!await claimReceipt(proof.receipt, proof.expiresAt)) {
+      audit({ event: 'quick_read_target_denied', reason: 'replay' })
+      return
+    }
+    return readBoundInvestigation(config, scope.subject)
+  })
+}
+
+type RetainedRead = Awaited<ReturnType<typeof readBoundInvestigation>>
+
+export function createShowcaseReadTarget(scope: TargetScope, verificationKey: KeyObject, audit: Audit,
+  consumeAndRead: (ticket: string) => Promise<RetainedRead>) {
+  return readTarget(scope, verificationKey, audit, 'showcase', (_proof, ticket) => ticket ? consumeAndRead(ticket) : Promise.resolve(undefined))
+}
+
+function readTarget(scope: TargetScope, verificationKey: KeyObject, audit: Audit, mode: 'legacy' | 'showcase',
+  lookup: (proof: NonNullable<ReturnType<typeof verifyProof>>, ticket?: string) => Promise<RetainedRead>) {
   return async (input: unknown, context: unknown) => {
     const custom = record(record(record(context)?.clientContext)?.custom)
     const unavailable = { error: 'The investigation is unavailable.' }
-    const proof = verifyProof(header(propagatedHeaders(custom?.bedrockAgentCorePropagatedHeaders), quickProofHeader), scope, verificationKey)
+    const ticket = mode === 'showcase' ? ticketArgument(input, scope.investigationId) : undefined
+    const caseMatches = mode === 'showcase' ? Boolean(ticket) : quickCaseMatches(input, scope.investigationId)
+    const proof = verifyProof(header(propagatedHeaders(custom?.bedrockAgentCorePropagatedHeaders), quickProofHeader), { ...scope, ticket }, verificationKey)
     if (custom?.bedrockAgentCoreMessageVersion !== '1.0' || custom.bedrockAgentCoreToolName !== quickReadGatewayTool
-      || !quickCaseMatches(input, scope.investigationId) || !proof) {
+      || !caseMatches || !proof) {
       audit({ event: 'quick_read_target_denied', reason: 'tool_case_or_proof' })
       return unavailable
     }
     try {
-      const config = await workspace()
-      if (!config?.quickReadOnly || config.ownerSubject !== scope.subject || config.oauth?.audience !== scope.gatewayResource
-        || config.boundCase.investigationId !== scope.investigationId) {
-        return unavailable
-      }
-      if (!await claimReceipt(proof.receipt, proof.expiresAt)) {
-        audit({ event: 'quick_read_target_denied', reason: 'replay' })
-        return unavailable
-      }
-      const result = await readBoundInvestigation(config, scope.subject)
+      const result = await lookup(proof, ticket)
       if (!result || result.source !== 'retained_live_bma' || !result.view.evidence.length) return unavailable
       audit({ event: 'quick_read_returned', receipt: proof.receipt, source: result.source,
         status: result.view.status, evidenceCount: result.view.evidence.length })

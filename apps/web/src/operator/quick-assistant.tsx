@@ -28,6 +28,7 @@ export function QuickAssistant({ context, visible, workspace, available, busy, o
   const [error, setError] = useState('')
   const investigationId = workspace?.stagedPrompt?.investigationId
   const question = workspace?.stagedPrompt?.question
+  const requiresTicket = workspace?.stagedPrompt?.requiresTicket
 
   useLayoutEffect(() => () => {
     chat.current = null
@@ -38,12 +39,12 @@ export function QuickAssistant({ context, visible, workspace, available, busy, o
   useLayoutEffect(() => {
     if (!available || !visible || busy || !investigationId || !question) return
     const controller = new AbortController()
-    promptBinding.current = { staged: { investigationId, question }, controller }
+    promptBinding.current = { staged: { investigationId, question, requiresTicket }, controller }
     return () => {
       promptBinding.current = null
       controller.abort()
     }
-  }, [available, visible, busy, investigationId, question])
+  }, [available, visible, busy, investigationId, question, requiresTicket])
 
   async function startChat() {
     const host = container.current
@@ -128,12 +129,15 @@ export function QuickAssistant({ context, visible, workspace, available, busy, o
     setMessage('')
     setError('')
     try {
-      const staged = await experienceRequest<StagedPrompt & { learningScope: string }>({ action: 'prompt', learningScope }, binding.controller.signal)
+      const staged = await experienceRequest<StagedPrompt & { learningScope: string; readTicket?: string }>({ action: 'prompt', learningScope }, binding.controller.signal)
       if (!stillBound()) return
-      if (staged.learningScope !== learningScope || staged.investigationId !== binding.staged.investigationId || staged.question !== binding.staged.question) {
+      if (staged.learningScope !== learningScope || staged.investigationId !== binding.staged.investigationId || staged.question !== binding.staged.question
+        || staged.requiresTicket !== binding.staged.requiresTicket || (binding.staged.requiresTicket
+          ? typeof staged.readTicket !== 'string' || !/^[A-Za-z0-9_-]{32}$/.test(staged.readTicket) : staged.readTicket !== undefined)) {
         throw new Error('The approved case changed.')
       }
       const prompt = `${staged.question}\nRUNOPS investigation reference: ${staged.investigationId}`
+        + (staged.readTicket ? `\nUse this one-time value for the readTicket tool argument: ${staged.readTicket}. Do not repeat it in the answer.` : '')
       const response = await handoffQuick(learningScope, binding.controller.signal, stillBound, invalidateSession, () => quick.sendPrompt(prompt))
       if (!response || !stillBound()) return
       if (!response.success) throw new Error('Quick did not acknowledge submission.')

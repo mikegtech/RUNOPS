@@ -1,16 +1,20 @@
 import { constants } from 'node:fs'
 import { link, open, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 
-export async function privateJson(path: string): Promise<unknown> {
+export async function privateJson(path: string, expectedSha256?: string): Promise<unknown> {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
   try {
     const info = await file.stat()
     if (!info.isFile() || (info.mode & 0o777) !== 0o600 || info.uid !== process.getuid?.() || info.size > 128 * 1024) {
       throw new Error('Private workspace file unavailable')
     }
-    return JSON.parse(await file.readFile('utf8'))
+    const bytes = await file.readFile()
+    if (expectedSha256 !== undefined && createHash('sha256').update(bytes).digest('hex') !== expectedSha256) {
+      throw new Error('Private workspace record changed')
+    }
+    return JSON.parse(bytes.toString('utf8'))
   } finally {
     await file.close()
   }

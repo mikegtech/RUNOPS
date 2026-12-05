@@ -12,6 +12,6 @@ export interface HostedState {
   remove(key: string, revision?: string): Promise<boolean>
 }
 
-export function stateKey(kind: 'login' | 'session', token: string) {
+export function stateKey(kind: 'login' | 'session' | 'showcase-read', token: string) {
   return `${kind}#${createHash('sha256').update(token).digest('hex')}`
 }

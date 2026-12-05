@@ -5,6 +5,7 @@ import { isScenario, type InvestigationReservation, type QuickEmbed, type Sessio
 import { approvedHost, hostedConfig, hostedLogoutUrl, hostMatches, quickFrameOrigin, quickUserInAccount, transactionCookieValue, unavailable } from './hosted-auth.server'
 import { hostedRuntime } from './hosted-runtime.server'
 import { stateKey } from './hosted-state.server'
+import { issueShowcaseTicket, showcaseAssignment, showcaseWorkspace } from './showcase-case.server'
 import { operatorWorkspace } from './workspace.server'
 
 const sessionCookie = 'runops_operator'
@@ -131,9 +132,18 @@ async function sessionView(operator?: Operator, request?: Request): Promise<Sess
     preview: operator.preview,
     learningScope: operator.learningScope,
     investigations: operator.preview ? reservations.get(operator.owner) ?? [] : [],
-    ...(operator.hosted ? { quickAvailable: hostedQuickEnabled() }
+    ...(operator.hosted ? { quickAvailable: hostedQuickEnabled(), workspace: (await assignedHostedWorkspace(operator))?.workspace }
       : !operator.preview && request ? { workspace: await operatorWorkspace(operator.owner, new URL(request.url).origin) } : {}),
   }
+}
+
+async function assignedHostedWorkspace(operator: Operator) {
+  const config = hostedConfig()
+  const assignment = showcaseAssignment()
+  if (!config || !assignment || !operator.hosted || !operator.quickUserArn || operator.preview) return
+  const workspace = await showcaseWorkspace(assignment, { ...operator.hosted, owner: operator.owner, quickUserArn: operator.quickUserArn },
+    config.clientId, hostedQuickEnabled(), process.env.RUNOPS_QUICK_FIXED_AGENT_ID)
+  if (workspace) return { assignment, workspace }
 }
 
 function hostedEmbedRole() {
@@ -209,7 +219,8 @@ export async function readExperience(request: Request) {
   if (!origin || (origin.protocol === 'https:' && (!config || !hostMatches(request, config, '/api/experience')))) return unavailable()
   const current = await currentSession(request)
   const view = await sessionView(current?.operator, request)
-  return reply(current && !current.operator.hosted && !await currentSession(request) ? await sessionView(undefined, request) : view)
+  const mustRecheck = current && (!current.operator.hosted || (view.signedIn && view.workspace !== undefined))
+  return reply(mustRecheck && !await currentSession(request) ? await sessionView(undefined, request) : view)
 }
 
 export async function finishHostedCallback(request: Request) {
@@ -288,7 +299,17 @@ export async function updateExperience(request: Request) {
       return reply({ ...embed, learningScope: operator.learningScope })
     }
     case 'prompt': {
-      if (operator.hosted) return reply({ error: 'Hosted case access is unavailable.' }, 409)
+      if (operator.hosted) {
+        if (input.learningScope !== operator.learningScope) return reply({ error: 'Operator session changed.' }, 409)
+        const assigned = await assignedHostedWorkspace(operator)
+        const prompt = assigned?.workspace.stagedPrompt
+        const store = hostedRuntime()?.store
+        if (!assigned || !prompt?.requiresTicket || !store) return reply({ error: 'Hosted case access is unavailable.' }, 409)
+        if (!await currentSession(request)) return reply({ error: 'Sign in to continue.' }, 401)
+        const readTicket = await issueShowcaseTicket(store, assigned.assignment)
+        if (!readTicket || !await currentSession(request)) return reply({ error: 'Hosted case access is unavailable.' }, 409)
+        return reply({ ...prompt, readTicket, learningScope: operator.learningScope })
+      }
       if (input.learningScope !== undefined && input.learningScope !== operator.learningScope) return reply({ error: 'Operator session changed.' }, 409)
       if (operator.preview) return reply({ error: 'The local preview stays in RUNOPS.' }, 409)
       const workspace = await operatorWorkspace(operator.owner, new URL(request.url).origin)

@@ -73,7 +73,7 @@ function exactHttps(value: unknown): value is string {
 
 const subjectPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 
-function oauthBinding(value: unknown, quickReadOnly: boolean): QuickBinding | undefined {
+export function oauthBinding(value: unknown, quickReadOnly: boolean): QuickBinding | undefined {
   const item = record(value)
   if (!item) return
   const { issuer, clientId, audience, scope, subject, redirectUri } = item
@@ -135,7 +135,7 @@ export async function loadWorkspace(): Promise<WorkspaceConfig | undefined> {
   }
 }
 
-function scopedProjection(value: unknown, input: StartInvestigation): InvestigationView | undefined {
+export function scopedProjection(value: unknown, input: StartInvestigation): InvestigationView | undefined {
   const item = record(value)
   if (!item || item.investigationId !== input.investigationId || item.targetRef !== input.targetRef
     || typeof item.status !== 'string' || !caseStatuses.includes(item.status) || !Array.isArray(item.evidence)

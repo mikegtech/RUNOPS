@@ -8,6 +8,7 @@
     "dev": "vite --host localhost --strictPort",
     "build": "vite build",
     "build:operator": "vite build --mode workspace",
+    "build:showcase-reader": "node scripts/build-quick-read.mjs --showcase",
     "check": "tsc --noEmit",
     "test": "node --test test/*.test.mjs",
     "check:showcase": "tsc --project showcase/tsconfig.json --noEmit",
