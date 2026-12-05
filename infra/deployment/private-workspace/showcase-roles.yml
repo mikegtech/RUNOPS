@@ -1,9 +1,15 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: Dedicated RUNOPS private workspace release, runtime, and optional reader roles.
 Parameters:
+  EnablePrivateReleaseRole:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['false', 'true']
+    Description: Enable only after the protected runops-private GitHub environment is verified.
   GitHubOidcSubject:
     Type: String
-    AllowedPattern: 'repo:mikegtech@[0-9]+/RUNOPS@[0-9]+:environment:runops-private'
+    Default: ''
+    AllowedPattern: '(^$|^repo:mikegtech@[0-9]+/RUNOPS@[0-9]+:environment:runops-private$)'
     Description: Exact immutable GitHub subject for the protected private release environment.
   ArtifactBucketName:
     Type: String
@@ -28,9 +34,15 @@ Parameters:
     Type: String
     Default: 'session#'
     AllowedPattern: '[a-z][a-z0-9-]{0,24}#'
+  EnableBossEmbedAssumption:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['false', 'true']
+    Description: Enable only after the exact reciprocal boss Quick embed role is approved.
   BossQuickEmbedRoleArn:
     Type: String
-    AllowedPattern: 'arn:aws:iam::[0-9]{12}:role/runops-quick-embed-[A-Za-z0-9_-]{1,38}'
+    Default: ''
+    AllowedPattern: '(^$|^arn:aws:iam::[0-9]{12}:role/runops-quick-embed-[A-Za-z0-9_-]{1,38}$)'
   CaseReaderRoleName:
     Type: String
     AllowedPattern: '(^$|^runops-private-case-reader-[A-Za-z0-9_-]{1,36}$)'
@@ -54,6 +66,16 @@ Parameters:
     Default: 'false'
     AllowedValues: ['false', 'true']
 Rules:
+  PrivateReleaseRequiresExactSubject:
+    RuleCondition: !Equals [!Ref EnablePrivateReleaseRole, 'true']
+    Assertions:
+      - Assert: !Not [!Equals [!Ref GitHubOidcSubject, '']]
+        AssertDescription: Verify the protected private deployment environment and supply its exact OIDC subject.
+  BossEmbedRequiresExactRole:
+    RuleCondition: !Equals [!Ref EnableBossEmbedAssumption, 'true']
+    Assertions:
+      - Assert: !Not [!Equals [!Ref BossQuickEmbedRoleArn, '']]
+        AssertDescription: Supply the approved reciprocal boss Quick embed role.
   CaseReaderRequiresExactInputs:
     RuleCondition: !Not [!Equals [!Ref CaseReaderRoleName, '']]
     Assertions:
@@ -73,11 +95,14 @@ Rules:
       - Assert: !Not [!Equals [!Ref OAuthKeyPrefix, !Ref SessionKeyPrefix]]
         AssertDescription: OAuth transaction and session keys must use distinct prefixes.
 Conditions:
+  HasPrivateReleaseRole: !Equals [!Ref EnablePrivateReleaseRole, 'true']
+  CanAssumeBossEmbedRole: !Equals [!Ref EnableBossEmbedAssumption, 'true']
   HasCaseReader: !Not [!Equals [!Ref CaseReaderRoleName, '']]
   WorkspaceReadsCase: !Equals [!Ref AllowWorkspaceCaseRead, 'true']
 Resources:
   PrivateDeployBoundary:
     Type: AWS::IAM::ManagedPolicy
+    Condition: HasPrivateReleaseRole
     Properties:
       Description: Maximum permissions for code-only private RUNOPS releases.
       PolicyDocument:
@@ -104,6 +129,7 @@ Resources:
             Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${WorkspaceFunctionName}:${WorkspaceReleaseAlias}'
   PrivateDeployRole:
     Type: AWS::IAM::Role
+    Condition: HasPrivateReleaseRole
     Properties:
       PermissionsBoundary: !Ref PrivateDeployBoundary
       ManagedPolicyArns: [!Ref PrivateDeployBoundary]
@@ -138,10 +164,13 @@ Resources:
                 dynamodb:LeadingKeys: [!Sub '${OAuthKeyPrefix}*', !Sub '${SessionKeyPrefix}*']
               'Null':
                 dynamodb:LeadingKeys: 'false'
-          - Sid: AssumeApprovedQuickEmbedRole
-            Effect: Allow
-            Action: sts:AssumeRole
-            Resource: !Ref BossQuickEmbedRoleArn
+          - !If
+            - CanAssumeBossEmbedRole
+            - Sid: AssumeApprovedQuickEmbedRole
+              Effect: Allow
+              Action: sts:AssumeRole
+              Resource: !Ref BossQuickEmbedRoleArn
+            - !Ref AWS::NoValue
           - !If
             - WorkspaceReadsCase
             - Sid: AssumeApprovedCaseReader
@@ -202,6 +231,7 @@ Resources:
                     - !Ref AWS::NoValue
 Outputs:
   PrivateDeployRoleArn:
+    Condition: HasPrivateReleaseRole
     Value: !GetAtt PrivateDeployRole.Arn
   WorkspaceRuntimeRoleArn:
     Value: !GetAtt WorkspaceRuntimeRole.Arn
