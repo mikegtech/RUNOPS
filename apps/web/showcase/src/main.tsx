@@ -1,22 +1,24 @@
 import { createHashHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useNavigate, useRouterState } from '@tanstack/react-router'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Empty, Navigate, PageHeading, useProduct } from '../../src/product/components'
-import { destinationName, isDestination, routePath, type ProductLocation } from '../../src/product/routes'
+import { destinationName, isDestination, routePath, type ProductLocation, type Theme } from '../../src/product/routes'
 import { ProductShell } from '../../src/product/shell'
 import '../../src/product/product.css'
 import { Agents } from './agents'
 import { DemoAssistant } from './assistant'
-import { DemoProvider, loadSimulation, recordName, searchRecords } from './context'
+import { DemoProvider, recordName, searchRecords } from './context'
 import { Approvals, Investigations, Security } from './governance'
 import { Overview, attention } from './overview'
 import { MissingRecord } from './records'
+import type { Simulation } from './model'
 import { newSimulation } from './simulation'
 import { demoScreenContext } from './screen-context'
 import { Applications, DemonstrationJourney, Knowledge, Observability, PublicConnections, Settings, Work } from './workspaces'
 
 const defaultLocation: ProductLocation = document.body.dataset.entry === 'incident'
   ? { section: 'investigations', record: 'INV-042' } : { section: 'overview' }
+const demoUser = 'Morgan Ellis'
 
 function currentLocation(path: string): ProductLocation | undefined {
   if (path === '/') return defaultLocation
@@ -26,30 +28,21 @@ function currentLocation(path: string): ProductLocation | undefined {
   } catch { /* Decode errors are unknown routes. */ }
 }
 
-function savedPreferences() {
-  const initial = { workspace: 'Run team', environment: 'Production' }
-  try {
-    const value = JSON.parse(localStorage.getItem('runops.v1.showcase.preferences') ?? 'null')
-    if (value && ['Run team', 'Reliability lab'].includes(value.workspace)
-      && ['Production', 'Staging', 'Development'].includes(value.environment)) return value as typeof initial
-  } catch { /* The showcase can start with default preferences. */ }
-  return initial
-}
-
 function App() {
-  const [preferences, setPreferences] = useState(savedPreferences)
+  const [preferences, setPreferences] = useState({ workspace: 'Run team', environment: 'Production' })
+  const [theme, setTheme] = useState<Theme>('light')
+  const [changes, setChanges] = useState<Record<string, Simulation>>({})
   const scope = preferences.workspace + ' / ' + preferences.environment
-  useEffect(() => {
-    try { localStorage.setItem('runops.v1.showcase.preferences', JSON.stringify(preferences)) } catch { /* Session-only preferences. */ }
-  }, [preferences])
-  return <DemoScope key={scope} scope={scope} {...preferences}
+  const initialScenario = useMemo(() => newSimulation(scope), [scope])
+  return <DemoScope key={scope} scope={scope} {...preferences} theme={theme} onTheme={setTheme}
+    state={changes[scope] ?? initialScenario} setState={state => setChanges(previous => ({ ...previous, [scope]: state }))}
     setWorkspace={workspace => setPreferences(previous => ({ ...previous, workspace }))}
     setEnvironment={environment => setPreferences(previous => ({ ...previous, environment }))} />
 }
 
-function DemoScope(props: { scope: string; workspace: string; environment: string; setWorkspace(value: string): void; setEnvironment(value: string): void }) {
-  const { scope, ...workspace } = props
-  const [state, setState] = useState(() => loadSimulation(scope))
+function DemoScope(props: { scope: string; workspace: string; environment: string; setWorkspace(value: string): void; setEnvironment(value: string): void;
+  state: Simulation; setState(state: Simulation): void; theme: Theme; onTheme(value: Theme): void }) {
+  const { scope, state, setState, ...workspace } = props
   const [resetCount, setResetCount] = useState(0)
   const [paused, setPaused] = useState(false)
   const path = useRouterState({ select: current => current.location.pathname })
@@ -57,13 +50,10 @@ function DemoScope(props: { scope: string; workspace: string; environment: strin
   const location = currentLocation(path)
   const name = location && recordName(location, state)
   useEffect(() => {
-    try { localStorage.setItem('runops.v1.simulation:' + scope, JSON.stringify(state)) } catch { /* Session-only records. */ }
-  }, [state, scope])
-  useEffect(() => {
     document.title = (name ?? (location ? destinationName(location.section) : 'Page unavailable')) + ' · RUNOPS — Enterprise Agent Operations V1.1.1'
   }, [name, path])
   return <DemoProvider value={{ state, setState, reset: () => { setState(newSimulation(scope)); setResetCount(value => value + 1) } }}>
-    <ProductShell key={String(paused)} mode="showcase" location={location ?? { section: 'overview' }} recordName={name}
+    <ProductShell key={String(paused)} mode="showcase" name={demoUser} location={location ?? { section: 'overview' }} recordName={name}
       screenContext={demoScreenContext(location, state)} demonstrationJourney={<DemonstrationJourney />}
       navigate={target => { void navigate({ to: routePath(target) }) }} url={target => '/#' + routePath(target)}
       search={query => searchRecords(query, state)} assistant={settings => <DemoAssistant key={resetCount} {...settings} />}

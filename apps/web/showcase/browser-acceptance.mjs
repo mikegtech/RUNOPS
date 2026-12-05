@@ -84,7 +84,7 @@ async function referenceScreens(page, name, width, height) {
     assert.equal(await opener.evaluate(element => document.activeElement === element), true, 'drawer restores focus')
   }
   await page.reload()
-  assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark')
+  assert.equal(await page.locator('html').getAttribute('data-theme'), 'light')
 }
 
 async function exerciseRoutes(page, width) {
@@ -209,7 +209,6 @@ try {
     assert.equal((await page.reload()).status(), 200)
     await heading(page, 'Runtime probe failures').waitFor()
     if (name === 'desktop' || name === 'mobile') {
-      await page.evaluate(() => localStorage.clear())
       await page.goto(base.href)
       await page.reload()
       await journey(page, name)

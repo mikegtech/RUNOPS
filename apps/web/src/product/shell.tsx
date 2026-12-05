@@ -336,12 +336,12 @@ export function ProductShell(props: ShellProps) {
       signOut?.()
       return
     }
-    showDialog('Sign out of demo session?', <><p>Your synthetic records stay on this device.</p>
+    showDialog('Sign out of demo session?', <><p>Your synthetic records stay in this page until it reloads.</p>
       <div className="actions"><Button variant="primary" onClick={() => { closeDialog(); signOut?.() }}>Sign out</Button>
         <Button onClick={closeDialog}>Cancel</Button></div></>)
   }
   const account = () => showDialog('Operator account', <>
-    <div className="account-summary"><span className="avatar">{initials}</span><div><strong>{name}</strong><p>{mode === 'showcase' ? 'Platform Reliability' : 'Authorized RUNOPS workspace'}</p></div></div>
+    <div className="account-summary"><span className="avatar">{initials}</span><div><strong>{name}</strong><p>{mode === 'showcase' ? 'Synthetic demo user · Platform Reliability' : 'Authorized RUNOPS workspace'}</p></div></div>
     <div className="menulist">
       <button type="button" onClick={profile}><Icon name="user" size={16} />My profile</button>
       <button type="button" onClick={manage}><Icon name="settings" size={16} />Manage account</button>
