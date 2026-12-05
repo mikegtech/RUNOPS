@@ -26,7 +26,7 @@ Evaluate an edge-owned Content Security Policy `sandbox allow-scripts` on every 
 
 Keep the private behavior off until browser testing proves both the public walkthrough and the isolation. If the sandbox cannot meet both tests, return the edge containment choice to the owner before attaching the private origin. The private CSP uses exact Quick frame and SDK origins approved for the embed, and blocks framing of the workspace itself.
 
-A local Chromium test used the built public showcase with the candidate sandbox and anonymous CORS on static assets. It opened the desktop assistant and the mobile incident page. An opaque public document could not read the signed-in workspace fixture, perform a private write, or register a service worker. The sandbox also prevents origin storage, so public preferences and simulated records need an owner decision about persistence before production acceptance. The live CloudFront behavior still needs qualification.
+A local Chromium test used the built public showcase with the candidate sandbox and anonymous CORS on static assets. It opened the desktop assistant and the mobile incident page. An opaque public document could not read the signed-in workspace fixture, perform a private write, or register a service worker. The [public demo design](showcase.md#demo-user) gives visitors a synthetic persona and keeps scenario state in memory for the current page. The live CloudFront behavior still needs qualification.
 
 ## Deployment and runtime identities
 
