@@ -1,10 +1,14 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { GenerateEmbedUrlForRegisteredUserCommand, QuickSightClient } from '@aws-sdk/client-quicksight'
+import { AssumeRoleCommand, STSClient } from '@aws-sdk/client-sts'
 import { isScenario, type InvestigationReservation, type QuickEmbed, type SessionView } from '../experience'
-
+import { approvedHost, hostedConfig, hostedLogoutUrl, hostMatches, quickFrameOrigin, quickUserInAccount, transactionCookieValue, unavailable } from './hosted-auth.server'
+import { hostedRuntime } from './hosted-runtime.server'
+import { stateKey } from './hosted-state.server'
 import { operatorWorkspace } from './workspace.server'
 
 const sessionCookie = 'runops_operator'
+const hostedSessionCookie = '__Host-runops_workspace'
 const sessionSeconds = 30 * 60
 const previewOrigin = 'http://localhost:3000'
 
@@ -13,15 +17,16 @@ interface Operator {
   preview: boolean
   learningScope: string
   quickUserArn?: string
+  hosted?: { issuer: string; subject: string }
   expiresAt: number
 }
 
 const sessions = new Map<string, Operator>()
 const reservations = new Map<string, InvestigationReservation[]>()
 
-function reply(body: unknown, status = 200, cookie?: string) {
+function reply(body: unknown, status = 200, ...cookies: string[]) {
   const headers = new Headers({ 'Cache-Control': 'private, no-store' })
-  if (cookie !== undefined) headers.set('Set-Cookie', cookie)
+  for (const cookie of cookies) headers.append('Set-Cookie', cookie)
   return Response.json(body, { status, headers })
 }
 
@@ -40,7 +45,8 @@ function allowedOrigin() {
 
 function cookieValue(value: string, maxAge: number, origin: URL) {
   const secure = origin.protocol === 'https:' ? '; Secure' : ''
-  return `${sessionCookie}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure}`
+  const name = secure ? hostedSessionCookie : sessionCookie
+  return `${name}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure}`
 }
 
 function forgetSession(token: string, operator: Operator) {
@@ -48,16 +54,42 @@ function forgetSession(token: string, operator: Operator) {
   if (operator.preview) reservations.delete(operator.owner)
 }
 
-function currentSession(request: Request) {
-  const cookie = request.headers.get('cookie') ?? ''
-  const token = cookie.match(/(?:^|;\s*)runops_operator=([a-f0-9]{64})(?=;|$)/)?.[1]
-  if (!token) return
+async function currentSession(request: Request) {
+  const url = new URL(request.url)
+  const name = url.protocol === 'https:' ? hostedSessionCookie : sessionCookie
+  const matching = request.headers.get('cookie')?.split(';').map(part => part.trim()).filter(part => part.startsWith(name + '='))
+  const token = matching?.length === 1 ? matching[0]!.slice(name.length + 1) : undefined
+  if (!token || !/^[a-f0-9]{64}$/.test(token)) return
+  if (url.protocol === 'https:') {
+    const config = hostedConfig()
+    const store = hostedRuntime()?.store
+    if (!config || !store || !approvedHost(url, config)) return
+    const key = stateKey('session', token)
+    const saved = await store.read<Operator>(key)
+    const operator = saved?.value
+    if (!operator || operator.preview || operator.expiresAt <= Date.now()) return
+    const identity = operator.hosted && config?.operators.get(operator.hosted.subject)
+    if (!identity || identity.issuer !== operator.hosted?.issuer
+      || identity.owner !== operator.owner || identity.quickUserArn !== operator.quickUserArn) {
+      await store.remove(key, saved.revision)
+      return
+    }
+    return { token, operator }
+  }
   const operator = sessions.get(token)
-  if (!operator) return
+  if (!operator || operator.hosted) return
   if (operator.expiresAt <= Date.now()) {
     forgetSession(token, operator)
     return
   }
+  return { token, operator }
+}
+
+function createSession(identity: Omit<Operator, 'learningScope' | 'expiresAt'>, maxAge = sessionSeconds) {
+  for (const [token, operator] of sessions) if (operator.expiresAt <= Date.now()) forgetSession(token, operator)
+  const operator = { ...identity, learningScope: randomUUID(), expiresAt: Date.now() + maxAge * 1000 }
+  const token = randomBytes(32).toString('hex')
+  sessions.set(token, operator)
   return { token, operator }
 }
 
@@ -89,27 +121,57 @@ function signIn(accessCode: unknown, isPreview: boolean, origin: URL) {
 }
 
 async function sessionView(operator?: Operator, request?: Request): Promise<SessionView> {
-  if (!operator) return { signedIn: false, preview: previewEnabled(allowedOrigin()) }
+  if (!operator) {
+    const config = hostedConfig()
+    return { signedIn: false, preview: previewEnabled(allowedOrigin()),
+      ...(config && hostedRuntime() && request && hostMatches(request, config, '/api/experience') ? { hostedSignIn: true } : {}) }
+  }
   return {
     signedIn: true,
     preview: operator.preview,
     learningScope: operator.learningScope,
     investigations: operator.preview ? reservations.get(operator.owner) ?? [] : [],
-    workspace: !operator.preview && request ? await operatorWorkspace(operator.owner, new URL(request.url).origin) : undefined,
+    ...(operator.hosted ? { quickAvailable: hostedQuickEnabled() }
+      : !operator.preview && request ? { workspace: await operatorWorkspace(operator.owner, new URL(request.url).origin) } : {}),
   }
+}
+
+function hostedEmbedRole() {
+  const account = process.env.RUNOPS_QUICK_ACCOUNT_ID
+  const role = process.env.RUNOPS_QUICK_EMBED_ROLE_ARN
+  const fixedAgent = process.env.RUNOPS_QUICK_FIXED_AGENT_ID
+  if (process.env.RUNOPS_HOSTED_QUICK_EMBED === '1' && quickFrameOrigin() && account && /^[0-9]{12}$/.test(account) && fixedAgent
+    && /^[A-Za-z0-9_-]{1,128}$/.test(fixedAgent) && role?.startsWith(`arn:aws:iam::${account}:role/`)
+    && /^[\/\w+=,.@-]{1,512}$/.test(role.split(':role/')[1] ?? '')) return role
+}
+
+const hostedQuickEnabled = () => Boolean(hostedEmbedRole())
+
+async function embedCredentials(role: string, region: string) {
+  const sts = new STSClient({ region, maxAttempts: 1 })
+  try {
+    const { Credentials } = await sts.send(new AssumeRoleCommand({ RoleArn: role, RoleSessionName: 'runops-quick-embed', DurationSeconds: 900 }),
+      { abortSignal: AbortSignal.timeout(5000) })
+    if (!Credentials?.AccessKeyId || !Credentials.SecretAccessKey || !Credentials.SessionToken || !Credentials.Expiration) {
+      throw new Error('Embed role unavailable')
+    }
+    return { accessKeyId: Credentials.AccessKeyId, secretAccessKey: Credentials.SecretAccessKey, sessionToken: Credentials.SessionToken,
+      expiration: Credentials.Expiration }
+  } finally { sts.destroy() }
 }
 
 type EmbedResult = QuickEmbed | { code: string }
 
-async function getQuickEmbed(quickUserArn: string, origin: URL): Promise<EmbedResult> {
+async function getQuickEmbed(quickUserArn: string, origin: URL, role?: string): Promise<EmbedResult> {
   const account = process.env.RUNOPS_QUICK_ACCOUNT_ID
   const profile = process.env.RUNOPS_AWS_PROFILE
   if (!account || !process.env.RUNOPS_QUICK_ALLOWED_ORIGIN) return { code: 'QUICK_NOT_CONFIGURED' }
 
+  const region = process.env.AWS_REGION ?? 'us-east-1'
   const quick = new QuickSightClient({
-    region: process.env.AWS_REGION ?? 'us-east-1',
+    region,
     maxAttempts: 1,
-    ...(profile ? { profile } : {}),
+    ...(role ? { credentials: () => embedCredentials(role, region) } : profile ? { profile } : {}),
   })
 
   try {
@@ -119,9 +181,10 @@ async function getQuickEmbed(quickUserArn: string, origin: URL): Promise<EmbedRe
       ExperienceConfiguration: { QuickChat: {} },
       SessionLifetimeInMinutes: 15,
       AllowedDomains: [origin.origin],
-    }))
+    }), { abortSignal: AbortSignal.timeout(8000) })
 
     if (response.EmbedUrl) {
+      if (role && new URL(response.EmbedUrl).origin !== quickFrameOrigin()) return { code: 'QUICK_ORIGIN_REJECTED' }
       return {
         url: response.EmbedUrl,
         fixedAgentId: process.env.RUNOPS_QUICK_FIXED_AGENT_ID || undefined,
@@ -141,30 +204,55 @@ async function getQuickEmbed(quickUserArn: string, origin: URL): Promise<EmbedRe
 }
 
 export async function readExperience(request: Request) {
-  const current = currentSession(request)
+  const origin = allowedOrigin()
+  const config = origin?.protocol === 'https:' ? hostedConfig() : undefined
+  if (!origin || (origin.protocol === 'https:' && (!config || !hostMatches(request, config, '/api/experience')))) return unavailable()
+  const current = await currentSession(request)
   const view = await sessionView(current?.operator, request)
-  return reply(current && !currentSession(request) ? await sessionView() : view)
+  return reply(current && !current.operator.hosted && !await currentSession(request) ? await sessionView(undefined, request) : view)
+}
+
+export async function finishHostedCallback(request: Request) {
+  const config = hostedConfig()
+  const runtime = hostedRuntime()
+  return config && runtime && !await currentSession(request) ? runtime.login.callback(request, config) : unavailable()
 }
 
 export async function updateExperience(request: Request) {
   const origin = allowedOrigin()
-  if (!origin || request.headers.get('origin') !== origin.origin) {
+  const hosted = origin?.protocol === 'https:' ? hostedConfig() : undefined
+  if (!origin || request.headers.get('origin') !== origin.origin
+    || (origin.protocol === 'https:' && (!hosted || !hostMatches(request, hosted, '/api/experience')))) {
     return reply({ error: 'This browser origin is not authorized.' }, 403)
   }
 
   const input = await request.json().catch(() => null)
-  const current = currentSession(request)
+  const current = await currentSession(request)
+  if (input?.action === 'begin-hosted-sign-in') {
+    const runtime = hostedRuntime()
+    return hosted && runtime && !current ? runtime.login.start(request, hosted) : unavailable()
+  }
+  if (input?.action === 'finish-hosted-sign-in') {
+    const config = hostedConfig()
+    const runtime = hostedRuntime()
+    if (!config || !runtime || !hostMatches(request, config, '/api/experience') || current) return unavailable()
+    const result = await runtime.login.finish(request, config)
+    const maxAge = result ? Math.min(sessionSeconds, Math.floor((result.expiresAt - Date.now()) / 1000)) : 0
+    if (!result || maxAge < 1) return reply({ error: 'Operator sign-in was unavailable.' }, 401, transactionCookieValue())
+    const { owner, quickUserArn, issuer, subject } = result.identity
+    const token = randomBytes(32).toString('hex')
+    const operator = { owner, quickUserArn, hosted: { issuer, subject }, learningScope: randomUUID(), preview: false, expiresAt: Date.now() + maxAge * 1000 }
+    if (!await runtime.store.put(stateKey('session', token), { revision: randomUUID(), expiresAt: operator.expiresAt, value: operator })) return unavailable()
+    return reply(await sessionView(operator, request), 200, cookieValue(token, maxAge, origin), transactionCookieValue())
+  }
   if (input?.action === 'sign-in') {
+    if (origin.protocol !== 'http:' || origin.hostname !== 'localhost' || new URL(request.url).origin !== origin.origin
+      || import.meta.env.BASE_URL === '/workspace/') return unavailable()
     const identity = signIn(input.accessCode, input.preview === true, origin)
     if (!identity) return reply({ error: 'Operator sign-in is unavailable or the code was rejected.' }, 401)
     if (current) forgetSession(current.token, current.operator)
 
-    for (const [token, operator] of sessions) {
-      if (operator.expiresAt <= Date.now()) forgetSession(token, operator)
-    }
-    const operator = { ...identity, learningScope: randomUUID(), expiresAt: Date.now() + sessionSeconds * 1000 }
-    const token = randomBytes(32).toString('hex')
-    sessions.set(token, operator)
+    const { token, operator } = createSession(identity)
     return reply(await sessionView(operator, request), 200, cookieValue(token, sessionSeconds, origin))
   }
 
@@ -172,25 +260,39 @@ export async function updateExperience(request: Request) {
   const { token, operator } = current
   switch (input?.action) {
     case 'check-scope':
-      return reply({ matches: operator.quickUserArn !== undefined && input.learningScope === operator.learningScope })
-    case 'sign-out':
+      return reply({ matches: operator.quickUserArn !== undefined && input.learningScope === operator.learningScope
+        && (!operator.hosted || hostedQuickEnabled()) })
+    case 'sign-out': {
+      if (operator.hosted) {
+        const config = hostedConfig()
+        const runtime = hostedRuntime()
+        if (!config || !runtime) return unavailable()
+        await runtime.store.remove(stateKey('session', token))
+        await runtime.login.cancel(request)
+        return reply({ ...await sessionView(undefined, request), logoutUrl: hostedLogoutUrl(config) }, 200,
+          cookieValue('', 0, origin), transactionCookieValue())
+      }
       forgetSession(token, operator)
-      return reply(await sessionView(), 200, cookieValue('', 0, origin))
+      return reply(await sessionView(undefined, request), 200, cookieValue('', 0, origin))
+    }
     case 'embed': {
-      if (input.learningScope !== undefined && input.learningScope !== operator.learningScope) return reply({ error: 'Operator session changed.' }, 409)
+      if ((operator.hosted || input.learningScope !== undefined) && input.learningScope !== operator.learningScope) return reply({ error: 'Operator session changed.' }, 409)
       if (!operator.quickUserArn) return reply({ error: 'The local preview uses synthetic data only.' }, 409)
-      const embed = await getQuickEmbed(operator.quickUserArn, origin)
-      if (!currentSession(request)) return reply({ error: 'Sign in to continue.' }, 401)
+      const role = operator.hosted ? hostedEmbedRole() : undefined
+      if (operator.hosted && (!role || !quickUserInAccount(operator.quickUserArn))) return reply({ error: 'Hosted Quick access is unavailable.' }, 409)
+      const embed = await getQuickEmbed(operator.quickUserArn, origin, role)
+      if (!await currentSession(request)) return reply({ error: 'Sign in to continue.' }, 401)
       if ('code' in embed) {
         return reply({ error: 'Quick Chat could not start. Check the approved Quick configuration.', code: embed.code }, 503)
       }
       return reply({ ...embed, learningScope: operator.learningScope })
     }
     case 'prompt': {
+      if (operator.hosted) return reply({ error: 'Hosted case access is unavailable.' }, 409)
       if (input.learningScope !== undefined && input.learningScope !== operator.learningScope) return reply({ error: 'Operator session changed.' }, 409)
       if (operator.preview) return reply({ error: 'The local preview stays in RUNOPS.' }, 409)
       const workspace = await operatorWorkspace(operator.owner, new URL(request.url).origin)
-      if (!currentSession(request)) return reply({ error: 'Sign in to continue.' }, 401)
+      if (!await currentSession(request)) return reply({ error: 'Sign in to continue.' }, 401)
       if (!workspace?.stagedPrompt) return reply({ error: 'No authorized case is staged.' }, 409)
       return reply({ ...workspace.stagedPrompt, learningScope: operator.learningScope })
     }

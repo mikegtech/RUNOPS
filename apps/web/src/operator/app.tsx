@@ -10,7 +10,7 @@ import { destinationName, isDestination, routePath, type ProductLocation } from 
 import { ProductShell } from '../product/shell'
 import { quickContentObservation, type Qualification } from '../product/help/qualification'
 import { QuickAssistant } from './quick-assistant'
-import { experienceRequest, operatorSessionSignal, updateOperatorSession } from './session'
+import { experienceRequest, operatorBase, operatorPath, operatorSessionSignal, updateOperatorSession } from './session'
 import { OperatorPages } from './pages'
 
 function pathLocation(path: string): ProductLocation | undefined {
@@ -60,7 +60,8 @@ export function OperatorApp() {
   const onReady = useCallback((ready: boolean) => setQuickReady(ready ? new Date().toISOString() : undefined), [])
   const path = useRouterState({ select: current => current.location.pathname })
   const navigate = useNavigate()
-  const location = pathLocation(path)
+  const localPath = path === operatorBase.slice(0, -1) ? '/' : path.startsWith(operatorBase) ? path.slice(operatorBase.length - 1) : path
+  const location = pathLocation(localPath)
 
   const invalidateSession = useCallback((scope?: string) => {
     if (scope && activeScope.current !== scope) return
@@ -75,8 +76,13 @@ export function OperatorApp() {
     const invalidate = (event: StorageEvent) => {
       if (event.key === operatorSessionSignal) invalidateSession()
     }
+    const restore = (event: PageTransitionEvent) => { if (event.persisted) invalidateSession() }
     window.addEventListener('storage', invalidate)
-    return () => window.removeEventListener('storage', invalidate)
+    window.addEventListener('pageshow', restore)
+    return () => {
+      window.removeEventListener('storage', invalidate)
+      window.removeEventListener('pageshow', restore)
+    }
   }, [invalidateSession])
 
   useEffect(() => {
@@ -91,7 +97,7 @@ export function OperatorApp() {
     return () => controller.abort()
   }, [authEpoch, adoptSession])
 
-  const live = session?.signedIn && !session.preview
+  const live = session?.signedIn && !session.preview && session.quickAvailable !== false
   useEffect(() => {
     if (!session?.signedIn || busy) return
     let controller: AbortController | undefined
@@ -134,16 +140,32 @@ export function OperatorApp() {
     activeScope.current = undefined
     setBusy(true)
     setError('')
+    if (operatorBase === '/workspace/') setSession(undefined)
     try {
-      const result = await updateOperatorSession<SessionView>({ action: 'sign-out' })
+      const result = await updateOperatorSession<SessionView & { logoutUrl?: string }>({ action: 'sign-out' })
+      if (result.logoutUrl) { window.location.replace(result.logoutUrl); return }
       if (captured === revision.current) adoptSession(result)
       else setAuthEpoch(previous => previous + 1)
     } catch {
       if (captured === revision.current) {
-        if (session) adoptSession(session)
+        if (operatorBase === '/workspace/') invalidateSession()
+        else if (session) adoptSession(session)
         setError('Could not sign out.')
       }
     } finally {
+      setBusy(false)
+    }
+  }
+
+  async function hostedSignIn() {
+    if (!navigator.locks) { setError('This browser cannot synchronize operator sign-in.'); return }
+    setBusy(true)
+    setError('')
+    try {
+      const { authorizationUrl } = await experienceRequest<{ authorizationUrl: string }>({ action: 'begin-hosted-sign-in' }, AbortSignal.timeout(10_000))
+      window.location.assign(authorizationUrl)
+    } catch {
+      setError('Operator sign-in was unavailable.')
       setBusy(false)
     }
   }
@@ -164,7 +186,7 @@ export function OperatorApp() {
     location={location ?? { section: 'overview' }} recordName={recordName} environment={scope}
     screenContext={operatorScreenContext(location, workspace)}
     projectionKey={JSON.stringify(workspace ? [workspace.investigation, workspace.retainedInvestigation] : null)}
-    navigate={target => { void navigate({ to: routePath(target) }) }} url={routePath}
+    navigate={target => { void navigate({ to: routePath(target) }) }} url={target => operatorPath(routePath(target))}
     signOut={session?.signedIn ? signOut : undefined}
     assistant={props => <QuickAssistant {...props} workspace={workspace} available={Boolean(live)} busy={busy} onReady={onReady}
       learningScope={learningScope} isScopeCurrent={isScopeCurrent} invalidateSession={invalidateSession} />}>
@@ -173,7 +195,8 @@ export function OperatorApp() {
       <PageHeading title="Operator sign-in" description="Access the private RUNOPS workspace and its scoped evidence." />
       <Panel title="Operator workspace">
         {!session ? <p role="status">{error ? 'Operator access is unavailable.' : 'Checking operator session…'}</p>
-          : loopback ? <form className="operator-access" onSubmit={event => { void signIn(false, event) }}>
+          : session.hostedSignIn ? <Button variant="primary" disabled={busy} onClick={() => { void hostedSignIn() }}>Sign in with your organization</Button>
+            : loopback ? <form className="operator-access" onSubmit={event => { void signIn(false, event) }}>
             <label htmlFor="access-code">Access code</label><input id="access-code" name="code" type="password" autoComplete="current-password" required />
             <div className="actions"><Button variant="primary" type="submit" disabled={busy}>Sign in</Button>
               {session.preview && <Button disabled={busy} onClick={() => { void signIn(true) }}>Open local preview</Button>}</div>

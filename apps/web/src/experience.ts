@@ -24,8 +24,8 @@ export interface InvestigationReservation {
 }
 
 export type SessionView =
-  | { signedIn: false; preview: boolean }
-  | { signedIn: true; preview: boolean; learningScope: string; investigations: InvestigationReservation[]; workspace?: WorkspaceView }
+  | { signedIn: false; preview: boolean; hostedSignIn?: boolean }
+  | { signedIn: true; preview: boolean; learningScope: string; investigations: InvestigationReservation[]; workspace?: WorkspaceView; quickAvailable?: boolean }
 
 export interface QuickEmbed {
   url: string
