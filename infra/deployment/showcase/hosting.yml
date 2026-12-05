@@ -157,7 +157,7 @@ Resources:
             ContentSecurityPolicy: !If
               - HasPrivateWorkspace
               - >-
-                default-src 'none'; sandbox allow-scripts; script-src 'self'; style-src 'self'; img-src 'self' data:;
+                default-src 'none'; sandbox allow-scripts allow-downloads; script-src 'self'; style-src 'self'; img-src 'self' data:;
                 font-src 'self'; connect-src 'self'; worker-src 'none'; base-uri 'none'; object-src 'none';
                 form-action 'none'; frame-ancestors 'none'
               - >-

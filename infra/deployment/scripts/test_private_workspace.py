@@ -122,8 +122,7 @@ class PrivateWorkspaceTest(unittest.TestCase):
         self.assertNotIn("ContentSecurityPolicy", private_headers["SecurityHeadersConfig"])
         public_headers = resources["Headers"]["Properties"]["ResponseHeadersPolicyConfig"]
         sandbox = public_headers["SecurityHeadersConfig"]["ContentSecurityPolicy"]["ContentSecurityPolicy"]["If"][1]
-        self.assertIn("sandbox allow-scripts;", sandbox)
-        self.assertNotIn("allow-same-origin", sandbox)
+        self.assertIn("sandbox allow-scripts allow-downloads", sandbox.split("; "))
         self.assertIn("worker-src 'none'", sandbox)
         for name, action in (("PrivateWorkspaceInvokeUrl", "lambda:InvokeFunctionUrl"),
                              ("PrivateWorkspaceInvokeViaUrl", "lambda:InvokeFunction")):
