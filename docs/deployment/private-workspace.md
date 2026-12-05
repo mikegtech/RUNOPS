@@ -28,6 +28,8 @@ Keep the private behavior off until browser testing proves both the public walkt
 
 A local Chromium test used the built public showcase with the candidate sandbox and anonymous CORS on static assets. It opened the desktop assistant and the mobile incident page. An opaque public document could not read the signed-in workspace fixture, perform a private write, or register a service worker. The [public demo design](showcase.md#demo-user) gives visitors a synthetic persona and keeps scenario state in memory for the current page. The live CloudFront behavior still needs qualification.
 
+The current sandbox blocks the existing Help catalog download and links that open new tabs. In desktop and mobile Chromium, `allow-downloads` restored the complete JSON download while the test page remained opaque and could not read the signed-in workspace fixture. Same-tab HTTPS navigation reached the test documentation destination with its own origin. A new tab opened under `allow-popups` inherited the sandbox. The candidate for review combines `allow-downloads` with same-tab public Help links. Qualify the pinned public build with the final headers, including the download and a real documentation destination. [CSP sandbox flags](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/sandbox)
+
 ## Deployment and runtime identities
 
 Use separate trust policies and permissions boundaries. The private release can deploy code that runs with the private runtime's privileges, so bind its OIDC identity to the protected repository, branch, and reviewed private environment. Keep the exact ARNs, partition keys, role mappings, and provider IDs in the private deployment handoff.
