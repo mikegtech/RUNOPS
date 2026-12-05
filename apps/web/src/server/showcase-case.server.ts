@@ -1,16 +1,14 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { isAbsolute } from 'node:path'
 import type { WorkspaceInvestigation, WorkspaceView } from '../workspace'
 import { quickUserInAccount, type HostedIdentity } from './hosted-auth.server.ts'
-import { stateKey, type HostedState } from './hosted-state.server.ts'
-import { privateJson } from './private-json.server.ts'
+import { stateKey, validShowcaseTicket, type HostedState } from './hosted-state.server.ts'
+import { hostedCaseReceipt } from './showcase-receipt.server.ts'
 import { approvedQuestion, oauthBinding, record, scopedProjection, type QuickBinding } from './workspace.server.ts'
 
 const readQuestion = 'Use the RUNOPS Investigations connector once for the assigned retained investigation. Return its status, source, original observation time, evidence references with their observation times, and the read receipt. If the read fails, report that and stop.'
 const ref = /^[A-Za-z0-9_-]{1,80}$/
 const maxAssignmentMs = 24 * 60 * 60 * 1000
 const ticketMs = 90_000
-export const validShowcaseTicket = /^[A-Za-z0-9_-]{32}$/
 
 export type ShowcaseAssignment = {
   grantId: string; operator: HostedIdentity; webClientId: string; connector: QuickBinding; fixedAgentId: string
@@ -19,6 +17,7 @@ export type ShowcaseAssignment = {
 }
 
 type ReadPermit = { grantId: string; scope: string }
+type ReceiptSource = () => Promise<string | undefined>
 
 function isRef(value: unknown): value is string {
   return typeof value === 'string' && ref.test(value) && !/^\d{12}$/.test(value)
@@ -66,10 +65,12 @@ export function ownsShowcaseCase(a: ShowcaseAssignment, principal: HostedIdentit
     && a.operator.owner === principal.owner && a.operator.quickUserArn === principal.quickUserArn
 }
 
-export async function readShowcaseCase(a: ShowcaseAssignment, path = process.env.RUNOPS_SHOWCASE_READ_RECEIPT): Promise<WorkspaceInvestigation | undefined> {
-  if (!path || !isAbsolute(path) || !active(a, Date.now())) return
+export async function readShowcaseCase(a: ShowcaseAssignment, read: ReceiptSource = hostedCaseReceipt): Promise<WorkspaceInvestigation | undefined> {
+  if (!active(a, Date.now())) return
   try {
-    const receipt = record(await privateJson(path, a.receiptSha256))
+    const raw = await read()
+    if (!raw || Buffer.byteLength(raw) > 128 * 1024 || createHash('sha256').update(raw, 'utf8').digest('hex') !== a.receiptSha256) return
+    const receipt = record(JSON.parse(raw))
     const input = record(receipt?.input)
     const proof = record(receipt?.proof)
     const reported = record(proof?.view)
@@ -91,9 +92,9 @@ export async function readShowcaseCase(a: ShowcaseAssignment, path = process.env
 }
 
 export async function showcaseWorkspace(a: ShowcaseAssignment, principal: HostedIdentity, webClientId: string,
-  quickEnabled: boolean, fixedAgentId: string | undefined, path?: string): Promise<WorkspaceView | undefined> {
+  quickEnabled: boolean, fixedAgentId: string | undefined, read?: ReceiptSource): Promise<WorkspaceView | undefined> {
   if (!ownsShowcaseCase(a, principal, webClientId)) return
-  const investigation = await readShowcaseCase(a, path)
+  const investigation = await readShowcaseCase(a, read)
   if (!investigation) return
   return { fleet: [], investigation,
     stagedPrompt: quickEnabled && fixedAgentId === a.fixedAgentId ? { investigationId: a.investigationId, question: readQuestion, requiresTicket: true } : undefined }

@@ -1,11 +1,11 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { GenerateEmbedUrlForRegisteredUserCommand, QuickSightClient } from '@aws-sdk/client-quicksight'
-import { AssumeRoleCommand, STSClient } from '@aws-sdk/client-sts'
 import { isScenario, type InvestigationReservation, type QuickEmbed, type SessionView } from '../experience'
 import { approvedHost, hostedConfig, hostedLogoutUrl, hostMatches, quickFrameOrigin, quickUserInAccount, transactionCookieValue, unavailable } from './hosted-auth.server'
 import { hostedRuntime } from './hosted-runtime.server'
 import { stateKey } from './hosted-state.server'
 import { issueShowcaseTicket, showcaseAssignment, showcaseWorkspace } from './showcase-case.server'
+import { scopedRoleCredentials } from './scoped-role.server'
 import { operatorWorkspace } from './workspace.server'
 
 const sessionCookie = 'runops_operator'
@@ -157,19 +157,6 @@ function hostedEmbedRole() {
 
 const hostedQuickEnabled = () => Boolean(hostedEmbedRole())
 
-async function embedCredentials(role: string, region: string) {
-  const sts = new STSClient({ region, maxAttempts: 1 })
-  try {
-    const { Credentials } = await sts.send(new AssumeRoleCommand({ RoleArn: role, RoleSessionName: 'runops-quick-embed', DurationSeconds: 900 }),
-      { abortSignal: AbortSignal.timeout(5000) })
-    if (!Credentials?.AccessKeyId || !Credentials.SecretAccessKey || !Credentials.SessionToken || !Credentials.Expiration) {
-      throw new Error('Embed role unavailable')
-    }
-    return { accessKeyId: Credentials.AccessKeyId, secretAccessKey: Credentials.SecretAccessKey, sessionToken: Credentials.SessionToken,
-      expiration: Credentials.Expiration }
-  } finally { sts.destroy() }
-}
-
 type EmbedResult = QuickEmbed | { code: string }
 
 async function getQuickEmbed(quickUserArn: string, origin: URL, role?: string): Promise<EmbedResult> {
@@ -181,7 +168,7 @@ async function getQuickEmbed(quickUserArn: string, origin: URL, role?: string): 
   const quick = new QuickSightClient({
     region,
     maxAttempts: 1,
-    ...(role ? { credentials: () => embedCredentials(role, region) } : profile ? { profile } : {}),
+    ...(role ? { credentials: () => scopedRoleCredentials(role, region, 'runops-quick-embed') } : profile ? { profile } : {}),
   })
 
   try {

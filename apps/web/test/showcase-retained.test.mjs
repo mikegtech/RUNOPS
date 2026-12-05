@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { createHash, generateKeyPairSync } from 'node:crypto'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { exportJWK, generateKeyPair, SignJWT } from 'jose'
 import { createShowcaseReadInterceptor, createShowcaseReadTarget, quickProofHeader, quickReadGatewayTool } from '../src/server/quick-gateway.server.ts'
 import { issueShowcaseTicket, readShowcaseCase, showcaseAssignment, showcaseWorkspace, useShowcaseTicket } from '../src/server/showcase-case.server.ts'
+import { readExactReceipt } from '../src/server/showcase-receipt.server.ts'
 import { approvedQuestion } from '../src/server/workspace.server.ts'
 
 const account = '0'.repeat(12)
@@ -41,7 +42,7 @@ async function setup(t, receipt = makeReceipt()) {
     RUNOPS_SHOWCASE_READ_ASSIGNMENT: JSON.stringify(assignment) }
   const active = showcaseAssignment(env)
   assert.ok(active)
-  return { path, env, assignment, active }
+  return { path, load: () => readFile(path, 'utf8'), env, assignment, active }
 }
 
 function ticketStore() {
@@ -54,8 +55,8 @@ function ticketStore() {
 }
 
 test('assigned hosted identity sees exactly the preserved case and no other subject or client is assigned', async t => {
-  const { path, env, assignment, active } = await setup(t)
-  const view = await showcaseWorkspace(active, operator, assignment.webClientId, true, assignment.fixedAgentId, path)
+  const { load, env, assignment, active } = await setup(t)
+  const view = await showcaseWorkspace(active, operator, assignment.webClientId, true, assignment.fixedAgentId, load)
   assert.equal(view.investigation.source, 'retained_live_bma')
   assert.equal(view.investigation.observedAt, readyAt)
   assert.equal(view.investigation.view.evidence[0].observedAt, readyAt)
@@ -64,9 +65,9 @@ test('assigned hosted identity sees exactly the preserved case and no other subj
   assert.equal(view.stagedPrompt.readTicket, undefined)
   for (const [principal, client] of [[{ ...operator, subject: other }, assignment.webClientId],
     [{ ...operator, owner: 'other' }, assignment.webClientId], [operator, connector.clientId]]) {
-    assert.equal(await showcaseWorkspace(active, principal, client, true, assignment.fixedAgentId, path), undefined)
+    assert.equal(await showcaseWorkspace(active, principal, client, true, assignment.fixedAgentId, load), undefined)
   }
-  assert.equal((await showcaseWorkspace(active, operator, assignment.webClientId, true, 'different-agent', path)).stagedPrompt, undefined)
+  assert.equal((await showcaseWorkspace(active, operator, assignment.webClientId, true, 'different-agent', load)).stagedPrompt, undefined)
   assert.equal(showcaseAssignment({ ...env, RUNOPS_SHOWCASE_READ_ENABLED: '' }), undefined)
   assert.equal(showcaseAssignment(env, Date.parse(assignment.expiresAt)), undefined)
   const invalid = { ...assignment, connector: { ...connector, subject: other } }
@@ -76,17 +77,28 @@ test('assigned hosted identity sees exactly the preserved case and no other subj
 test('receipt reader refuses unverified, wrong historical owner, and changed input files', async t => {
   const good = await setup(t)
   await writeFile(good.path, JSON.stringify({ ...makeReceipt(), note: 'changed' }))
-  assert.equal(await readShowcaseCase(good.active, good.path), undefined)
+  assert.equal(await readShowcaseCase(good.active, good.load), undefined)
   const invalid = makeReceipt()
   invalid.proof.independentlyVerified = false
   const unverified = await setup(t, invalid)
-  assert.equal(await readShowcaseCase(unverified.active, unverified.path), undefined)
+  assert.equal(await readShowcaseCase(unverified.active, unverified.load), undefined)
   const wrongOwner = await setup(t, { ...makeReceipt(), ownerSubject: 'other-historic-owner' })
-  assert.equal(await readShowcaseCase(wrongOwner.active, wrongOwner.path), undefined)
+  assert.equal(await readShowcaseCase(wrongOwner.active, wrongOwner.load), undefined)
+})
+
+test('receipt transport reads only the approved partition and preserves the reviewed bytes', async t => {
+  const { active, load } = await setup(t)
+  const reviewed = await load()
+  const calls = []
+  const client = { async send(command) { calls.push(command.input); return { Item: { receiptJson: { S: reviewed } } } } }
+  const result = await readShowcaseCase(active, () => readExactReceipt(client, 'fixture-table', 'approved-partition'))
+  assert.equal(result.source, 'retained_live_bma')
+  assert.deepEqual(calls, [{ TableName: 'fixture-table', Key: { caseKey: { S: 'approved-partition' } },
+    ProjectionExpression: 'receiptJson', ConsistentRead: true }])
 })
 
 test('strict connector identity and a single workspace ticket allow one matched backend read', async t => {
-  const { active, path } = await setup(t)
+  const { active, load } = await setup(t)
   const accessKey = await generateKeyPair('RS256')
   const jwk = { ...await exportJWK(accessKey.publicKey), kid: 'fixture', alg: 'RS256', use: 'sig' }
   t.mock.method(globalThis, 'fetch', async url => {
@@ -103,7 +115,7 @@ test('strict connector identity and a single workspace ticket allow one matched 
   const store = ticketStore()
   const readTicket = await issueShowcaseTicket(store, active)
   const args = { investigationId, readTicket }
-  const read = async ticket => await useShowcaseTicket(store, active, ticket) ? readShowcaseCase(active, path) : undefined
+  const read = async ticket => await useShowcaseTicket(store, active, ticket) ? readShowcaseCase(active, load) : undefined
   const target = createShowcaseReadTarget({ subject, investigationId, gatewayResource: connector.audience }, key.publicKey, audit, read)
   const call = (access, arguments_ = args, name = quickReadGatewayTool) => ({ interceptorInputVersion: '1.0', mcp: { gatewayRequest: {
     headers: { Authorization: `Bearer ${access}` }, body: { id: 1, jsonrpc: '2.0', method: 'tools/call', params: { name, arguments: arguments_ } },

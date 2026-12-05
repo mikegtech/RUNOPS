@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
 
+export const validShowcaseTicket = /^[A-Za-z0-9_-]{32}$/
+
 export interface HostedStateRecord<T> {
   revision: string
   expiresAt: number

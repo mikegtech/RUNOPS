@@ -1,6 +1,6 @@
 import { randomUUID, sign, verify, type KeyObject } from 'node:crypto'
 import { authorizeQuickBearer, quickCaseMatches, quickInvestigationResult, quickReadTool } from './quick-mcp.server.ts'
-import { validShowcaseTicket } from './showcase-case.server.ts'
+import { validShowcaseTicket } from './hosted-state.server.ts'
 import { loadWorkspace, readBoundInvestigation, record, type QuickBinding } from './workspace.server.ts'
 
 export const quickReadTargetName = 'runops-read'
