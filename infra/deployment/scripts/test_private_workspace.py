@@ -132,6 +132,43 @@ class PrivateWorkspaceTest(unittest.TestCase):
             self.assertEqual(grant["Principal"], "cloudfront.amazonaws.com")
             self.assertTrue(grant["SourceArn"]["Sub"].endswith("distribution/${Distribution}"))
 
+    def test_public_missing_asset_status_preserves_origin_boundary(self):
+        resources = self.edge["Resources"]
+        statements = policy(resources, "SiteBucketPolicy")
+        [published] = [item for item in statements if item.get("Sid") == "CloudFrontReadPublishedObjects"]
+        [listing] = [item["If"] for item in statements if "If" in item]
+        self.assertEqual(listing, ["HasPrivateWorkspace", {
+            "Sid": "CloudFrontReturnMissingObjectsAsNotFound",
+            "Effect": "Allow",
+            "Principal": {"Service": "cloudfront.amazonaws.com"},
+            "Action": "s3:ListBucket",
+            "Resource": {"GetAtt": "SiteBucket.Arn"},
+            "Condition": published["Condition"],
+        }, {"Ref": "AWS::NoValue"}])
+        self.assertEqual(published["Resource"], {"Sub": "${SiteBucket.Arn}/live/*"})
+        distribution = resources["Distribution"]["Properties"]["DistributionConfig"]
+        self.assertEqual(distribution["Origins"][0]["OriginPath"], "/live")
+        public = distribution["DefaultCacheBehavior"]
+        self.assertEqual(public["CachePolicyId"], {"Ref": "Cache"})
+        self.assertNotIn("OriginRequestPolicyId", public)
+        cache = resources["Cache"]["Properties"]["CachePolicyConfig"]
+        forwarded = cache["ParametersInCacheKeyAndForwardedToOrigin"]
+        self.assertEqual(forwarded["QueryStringsConfig"], {"QueryStringBehavior": "none"})
+        source = resources["RouteRequests"]["Properties"]["FunctionCode"]
+        suite = """
+const assert = require('node:assert/strict')
+function request(uri) {
+  return handler({request: {uri, method: 'GET', querystring: {'list-type': {value: '2'}}}})
+}
+assert.equal(request('/').uri, '/index.html')
+assert.equal(request('/demo/incident/').uri, '/demo/incident/index.html')
+assert.equal(request('/assets/missing.js').uri, '/assets/missing.js')
+for (const uri of ['/assets', '/assets/', '/assets/.', '/assets/..', '/assets/%2e', '/assets/../', '//', '/live', '/releases', '/receipts']) {
+  assert.equal(request(uri).statusCode, 404, uri)
+}
+"""
+        subprocess.run(["node", "-"], input=source + suite, text=True, check=True)
+
     def test_private_viewer_path_guard(self):
         source = self.edge["Resources"]["PrivateWorkspaceRoutes"]["Properties"]["FunctionCode"]
         suite = """

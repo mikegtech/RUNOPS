@@ -95,6 +95,18 @@ Resources:
             Condition:
               StringEquals:
                 AWS:SourceArn: !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}'
+          - !If
+            - HasPrivateWorkspace
+            - Sid: CloudFrontReturnMissingObjectsAsNotFound
+              Effect: Allow
+              Principal:
+                Service: cloudfront.amazonaws.com
+              Action: s3:ListBucket
+              Resource: !GetAtt SiteBucket.Arn
+              Condition:
+                StringEquals:
+                  AWS:SourceArn: !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}'
+            - !Ref AWS::NoValue
           - Sid: RequireCreateOnlyForImmutableObjects
             Effect: Deny
             Principal: '*'
@@ -198,7 +210,7 @@ Resources:
             return request;
           }
           if (request.uri === '/index.html' || request.uri === '/version.json' ||
-              /^\/assets\/[A-Za-z0-9._-]+$/.test(request.uri)) {
+              /^\/assets\/(?!\.{1,2}$)[A-Za-z0-9._-]+$/.test(request.uri)) {
             return request;
           }
           return {statusCode: 404, statusDescription: 'Not Found'};
