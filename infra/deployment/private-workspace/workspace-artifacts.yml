@@ -1,0 +1,56 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Separate versioned release-code storage for the RUNOPS private workspace.
+Parameters:
+  BucketName:
+    Type: String
+    AllowedPattern: 'runops-private-artifacts-[a-z0-9-]{5,36}'
+Resources:
+  Artifacts:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Ref BucketName
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      VersioningConfiguration:
+        Status: Enabled
+      Tags:
+        - {Key: Project, Value: RUNOPS}
+        - {Key: Environment, Value: showcase-private}
+  ArtifactsPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref Artifacts
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource: [!GetAtt Artifacts.Arn, !Join ['', [!GetAtt Artifacts.Arn, '/*']]]
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+          - Sid: CreateOnlyReleaseCode
+            Effect: Deny
+            Principal: '*'
+            Action: s3:PutObject
+            Resource: !Join ['', [!GetAtt Artifacts.Arn, '/private-workspace/releases/*']]
+            Condition:
+              StringNotEquals:
+                s3:if-none-match: '*'
+Outputs:
+  PrivateArtifactBucket:
+    Value: !Ref Artifacts

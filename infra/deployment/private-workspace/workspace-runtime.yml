@@ -1,0 +1,162 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Private RUNOPS workspace runtime and durable sign-in state in showcase.
+Parameters:
+  WorkspaceFunctionName:
+    Type: String
+    AllowedPattern: 'runops-private-[A-Za-z0-9_-]{1,48}'
+  WorkspaceReleaseAlias:
+    Type: String
+    AllowedPattern: '[A-Za-z][A-Za-z0-9_-]{0,39}'
+  WorkspaceRuntimeRoleArn:
+    Type: String
+    NoEcho: true
+    AllowedPattern: 'arn:aws:iam::[0-9]{12}:role/runops-private-runtime-[A-Za-z0-9_-]{1,40}'
+  SessionTableName:
+    Type: String
+    AllowedPattern: 'runops-private-[A-Za-z0-9_.-]{1,80}'
+  ArtifactBucket:
+    Type: String
+    AllowedPattern: '[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]'
+  ArtifactKey:
+    Type: String
+    AllowedPattern: 'private-workspace/releases/[a-f0-9]{64}/workspace\.zip'
+  ArtifactObjectVersion:
+    Type: String
+    MinLength: 1
+  ArtifactCodeSha256:
+    Type: String
+    AllowedPattern: '[A-Za-z0-9+/]{43}='
+  ReleaseRevision:
+    Type: String
+    AllowedPattern: '[A-Za-z0-9][A-Za-z0-9_.-]{0,79}'
+    Description: Unique revision of code and configuration used to publish the immutable Lambda version.
+  HostedSignInEnabled:
+    Type: String
+    Default: '0'
+    AllowedValues: ['0', '1']
+  CognitoDomain:
+    Type: String
+    Default: ''
+    AllowedPattern: '(^$|^https://[a-z0-9-]+\.auth\.us-east-1\.amazoncognito\.com$)'
+  CognitoIssuer:
+    Type: String
+    Default: ''
+    NoEcho: true
+    AllowedPattern: '(^$|^https://cognito-idp\.us-east-1\.amazonaws\.com/us-east-1_[A-Za-z0-9]+$)'
+  CognitoClient:
+    Type: String
+    Default: ''
+    NoEcho: true
+    AllowedPattern: '[a-z0-9]{0,128}'
+  CognitoProvider:
+    Type: String
+    Default: ''
+    AllowedPattern: '[A-Za-z0-9_-]{0,32}'
+  HostedOperators:
+    Type: String
+    Default: '[]'
+    NoEcho: true
+    MaxLength: 2000
+  BossQuickAccountId:
+    Type: String
+    Default: ''
+    NoEcho: true
+    AllowedPattern: '(^$|^[0-9]{12}$)'
+Rules:
+  HostedSignInRequiresExactInputs:
+    RuleCondition: !Equals [!Ref HostedSignInEnabled, '1']
+    Assertions:
+      - Assert: !And
+          - !Not [!Equals [!Ref CognitoDomain, '']]
+          - !Not [!Equals [!Ref CognitoIssuer, '']]
+          - !Not [!Equals [!Ref CognitoClient, '']]
+          - !Not [!Equals [!Ref CognitoProvider, '']]
+          - !Not [!Equals [!Ref HostedOperators, '[]']]
+          - !Not [!Equals [!Ref HostedOperators, '']]
+          - !Not [!Equals [!Ref BossQuickAccountId, '']]
+        AssertDescription: Supply the exact Cognito client, provider, and approved immutable operator map.
+Resources:
+  SessionTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Ref SessionTableName
+      BillingMode: PAY_PER_REQUEST
+      DeletionProtectionEnabled: true
+      AttributeDefinitions:
+        - {AttributeName: stateKey, AttributeType: S}
+      KeySchema:
+        - {AttributeName: stateKey, KeyType: HASH}
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+      Tags:
+        - {Key: Project, Value: RUNOPS}
+        - {Key: Environment, Value: showcase-private}
+  WorkspaceLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Join ['', ['/aws/lambda/', !Ref WorkspaceFunctionName]]
+      RetentionInDays: 7
+  WorkspaceFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: WorkspaceLogGroup
+    Properties:
+      FunctionName: !Ref WorkspaceFunctionName
+      Runtime: nodejs24.x
+      Handler: lambda-entry.handler
+      Role: !Ref WorkspaceRuntimeRoleArn
+      Architectures: [x86_64]
+      MemorySize: 512
+      Timeout: 15
+      ReservedConcurrentExecutions: 10
+      Code:
+        S3Bucket: !Ref ArtifactBucket
+        S3Key: !Ref ArtifactKey
+        S3ObjectVersion: !Ref ArtifactObjectVersion
+      Environment:
+        Variables:
+          RUNOPS_QUICK_ALLOWED_ORIGIN: https://runops.mikegtech.com
+          RUNOPS_HOSTED_OPERATOR: !Ref HostedSignInEnabled
+          RUNOPS_HOSTED_STATE_TABLE: !Ref SessionTable
+          RUNOPS_HOSTED_STATE_REGION: !Ref AWS::Region
+          RUNOPS_HOSTED_OPERATORS: !Ref HostedOperators
+          RUNOPS_COGNITO_DOMAIN: !Ref CognitoDomain
+          RUNOPS_COGNITO_ISSUER: !Ref CognitoIssuer
+          RUNOPS_COGNITO_CLIENT_ID: !Ref CognitoClient
+          RUNOPS_COGNITO_PROVIDER: !Ref CognitoProvider
+          RUNOPS_QUICK_ACCOUNT_ID: !Ref BossQuickAccountId
+          RUNOPS_HOSTED_QUICK_EMBED: '0'
+      Tags:
+        - {Key: Project, Value: RUNOPS}
+        - {Key: Environment, Value: showcase-private}
+  WorkspaceVersion:
+    Type: AWS::Lambda::Version
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      FunctionName: !Ref WorkspaceFunction
+      CodeSha256: !Ref ArtifactCodeSha256
+      Description: !Join [' ', ['RUNOPS private release', !Ref ReleaseRevision]]
+  WorkspaceAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref WorkspaceFunction
+      FunctionVersion: !GetAtt WorkspaceVersion.Version
+      Name: !Ref WorkspaceReleaseAlias
+  WorkspaceFunctionUrl:
+    Type: AWS::Lambda::Url
+    DependsOn: WorkspaceAlias
+    Properties:
+      AuthType: AWS_IAM
+      InvokeMode: BUFFERED
+      TargetFunctionArn: !GetAtt WorkspaceFunction.Arn
+      Qualifier: !Ref WorkspaceReleaseAlias
+Outputs:
+  FunctionName:
+    Value: !Ref WorkspaceFunction
+  AliasName:
+    Value: !Ref WorkspaceReleaseAlias
+  FunctionUrl:
+    Value: !GetAtt WorkspaceFunctionUrl.FunctionUrl
