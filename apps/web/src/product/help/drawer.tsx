@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
-import { Box, Badge, Button, Facts, IconButton } from '../components'
+import { Box, Badge, Button, Facts, IconButton, useProduct } from '../components'
 import { Icon } from '../icons'
 import type { ProductLocation } from '../routes'
 import { catalog, downloadCatalog, getIntegration, type IntegrationId } from './catalog'
@@ -30,7 +30,10 @@ interface Props {
 }
 
 export function ResourceLink({ title, url, description, className = 'resource-link' }: Citation & { description?: string; className?: string }) {
-  return <a className={className} href={url} target="_blank" rel="noopener noreferrer" aria-label={title + ' (opens in a new tab)'}>
+  const { mode } = useProduct()
+  const newTab = mode === 'operator'
+  return <a className={className} href={url} target={newTab ? '_blank' : '_self'} rel="noopener noreferrer"
+    aria-label={newTab ? title + ' (opens in a new tab)' : title}>
     <span>{title}{description && <small>{description}</small>}</span><Icon name="external" size={14} />
   </a>
 }
@@ -280,7 +283,7 @@ function GeneralHelp({ context, tour, walkthrough, notify, notes, saveNote }: Pi
   if (context.mode === 'showcase') stops.splice(1, 0, ['RUNOPS Supervisor', { route: { section: 'agents', record: 'AG-002' } }])
   return <>
     <div className="help-sectionhead"><div><span className="eyebrow">RUNOPS V1.1.1</span><h3>Help, walkthroughs &amp; feedback</h3></div></div>
-    <p className="help-copy">Help follows your workspace and selected record. External resources open in a new tab.</p>
+    <p className="help-copy">Help follows your workspace and selected record. External resources open {context.mode === 'showcase' ? 'in this tab' : 'in a new tab'}.</p>
     <div className="help-shortcuts"><span><kbd>Ctrl / ⌘ K</kbd>Search workspace</span><span><kbd>?</kbd>Contextual help</span><span><kbd>Esc</kbd>Close drawer</span></div>
     <section className="general-block"><h4>Explore contextual help</h4><p>Each stop opens learning resources for that context.</p>
       {stops.map(([name, stop], index) => <button className="help-tour-stop" type="button" onClick={() => tour(stop)} key={name}>
