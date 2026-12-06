@@ -10,8 +10,41 @@ Parameters:
     Type: String
     AllowedPattern: 'repo:mikegtech@[0-9]+/RUNOPS@[0-9]+:environment:showcase'
     Description: Exact immutable repository and environment subject from GitHub.
+  PrivateWorkspaceOrigin:
+    Type: String
+    Default: ''
+    AllowedPattern: '(^$|^[a-z0-9]+\.lambda-url\.us-east-1\.on\.aws$)'
+    Description: Approved alias-qualified AWS_IAM Function URL hostname. Empty keeps the public-only distribution.
+  PrivateWorkspaceFunctionName:
+    Type: String
+    Default: ''
+    AllowedPattern: '(^$|^runops-private-[A-Za-z0-9_-]{1,48}$)'
+  PrivateWorkspaceAlias:
+    Type: String
+    Default: ''
+    AllowedPattern: '(^$|^[A-Za-z][A-Za-z0-9_-]{0,39}$)'
+  PrivateWorkspaceCookies:
+    Type: CommaDelimitedList
+    Default: '__Host-runops_login,__Host-runops_workspace'
+    AllowedPattern: '[A-Za-z0-9_-]{1,72}'
+    Description: Only the approved workspace session and OAuth transaction cookie names.
+  PublicSandboxAccepted:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['false', 'true']
+Rules:
+  PrivateOriginRequiresReviewedInputs:
+    RuleCondition: !Not [!Equals [!Ref PrivateWorkspaceOrigin, '']]
+    Assertions:
+      - Assert: !And
+          - !Equals [!Ref PublicSandboxAccepted, 'true']
+          - !Not [!Equals [!Ref CertificateArn, '']]
+          - !Not [!Equals [!Ref PrivateWorkspaceFunctionName, '']]
+          - !Not [!Equals [!Ref PrivateWorkspaceAlias, '']]
+        AssertDescription: Private routes require an approved public sandbox, certificate and function alias.
 Conditions:
   HasCertificate: !Not [!Equals [!Ref CertificateArn, '']]
+  HasPrivateWorkspace: !Not [!Equals [!Ref PrivateWorkspaceOrigin, '']]
 Resources:
   SiteBucket:
     Type: AWS::S3::Bucket
@@ -62,6 +95,18 @@ Resources:
             Condition:
               StringEquals:
                 AWS:SourceArn: !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}'
+          - !If
+            - HasPrivateWorkspace
+            - Sid: CloudFrontReturnMissingObjectsAsNotFound
+              Effect: Allow
+              Principal:
+                Service: cloudfront.amazonaws.com
+              Action: s3:ListBucket
+              Resource: !GetAtt SiteBucket.Arn
+              Condition:
+                StringEquals:
+                  AWS:SourceArn: !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}'
+            - !Ref AWS::NoValue
           - Sid: RequireCreateOnlyForImmutableObjects
             Effect: Deny
             Principal: '*'
@@ -109,10 +154,16 @@ Resources:
         Name: !Sub '${AWS::StackName}-browser-headers'
         SecurityHeadersConfig:
           ContentSecurityPolicy:
-            ContentSecurityPolicy: >-
-              default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:;
-              font-src 'self'; connect-src 'self'; base-uri 'none'; object-src 'none';
-              form-action 'none'; frame-ancestors 'none'
+            ContentSecurityPolicy: !If
+              - HasPrivateWorkspace
+              - >-
+                default-src 'none'; sandbox allow-scripts allow-downloads; script-src 'self'; style-src 'self'; img-src 'self' data:;
+                font-src 'self'; connect-src 'self'; worker-src 'none'; base-uri 'none'; object-src 'none';
+                form-action 'none'; frame-ancestors 'none'
+              - >-
+                default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:;
+                font-src 'self'; connect-src 'self'; base-uri 'none'; object-src 'none';
+                form-action 'none'; frame-ancestors 'none'
             Override: true
           ContentTypeOptions:
             Override: true
@@ -125,6 +176,14 @@ Resources:
           StrictTransportSecurity:
             AccessControlMaxAgeSec: 31536000
             Override: true
+        CorsConfig: !If
+          - HasPrivateWorkspace
+          - AccessControlAllowCredentials: false
+            AccessControlAllowHeaders: {Items: ['*']}
+            AccessControlAllowMethods: {Items: [GET, HEAD]}
+            AccessControlAllowOrigins: {Items: ['*']}
+            OriginOverride: true
+          - !Ref AWS::NoValue
         CustomHeadersConfig:
           Items:
             - Header: Permissions-Policy
@@ -151,10 +210,83 @@ Resources:
             return request;
           }
           if (request.uri === '/index.html' || request.uri === '/version.json' ||
-              /^\/assets\/[A-Za-z0-9._-]+$/.test(request.uri)) {
+              /^\/assets\/(?!\.{1,2}$)[A-Za-z0-9._-]+$/.test(request.uri)) {
             return request;
           }
           return {statusCode: 404, statusDescription: 'Not Found'};
+        }
+
+  PrivateWorkspaceAccess:
+    Type: AWS::CloudFront::OriginAccessControl
+    Condition: HasPrivateWorkspace
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub '${AWS::StackName}-private-workspace'
+        OriginAccessControlOriginType: lambda
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  PrivateWorkspaceRequest:
+    Type: AWS::CloudFront::OriginRequestPolicy
+    Condition: HasPrivateWorkspace
+    Properties:
+      OriginRequestPolicyConfig:
+        Name: !Sub '${AWS::StackName}-private-inputs'
+        CookiesConfig:
+          CookieBehavior: whitelist
+          Cookies: !Ref PrivateWorkspaceCookies
+        HeadersConfig:
+          HeaderBehavior: whitelist
+          Headers: [Origin, Content-Type, x-amz-content-sha256]
+        QueryStringsConfig: {QueryStringBehavior: all}
+
+  PrivateWorkspaceHeaders:
+    Type: AWS::CloudFront::ResponseHeadersPolicy
+    Condition: HasPrivateWorkspace
+    Properties:
+      ResponseHeadersPolicyConfig:
+        Name: !Sub '${AWS::StackName}-private-headers'
+        SecurityHeadersConfig:
+          ContentTypeOptions: {Override: true}
+          FrameOptions: {FrameOption: DENY, Override: true}
+          ReferrerPolicy: {ReferrerPolicy: no-referrer, Override: true}
+          StrictTransportSecurity: {AccessControlMaxAgeSec: 31536000, Override: true}
+        CustomHeadersConfig:
+          Items:
+            - {Header: Cache-Control, Value: no-store, Override: true}
+        RemoveHeadersConfig:
+          Items:
+            - {Header: Access-Control-Allow-Origin}
+            - {Header: Access-Control-Allow-Credentials}
+
+  PrivateWorkspaceRoutes:
+    Type: AWS::CloudFront::Function
+    Condition: HasPrivateWorkspace
+    Properties:
+      Name: !Sub '${AWS::StackName}-private-routes'
+      AutoPublish: true
+      FunctionConfig:
+        Comment: Accept canonical workspace requests only on the approved viewer host.
+        Runtime: cloudfront-js-2.0
+      FunctionCode: |
+        function handler(event) {
+          var request = event.request;
+          var headers = {'cache-control': {value: 'no-store'}};
+          if (!request.headers.host || request.headers.host.value !== 'runops.mikegtech.com') {
+            return {statusCode: 404, headers: headers};
+          }
+          if (request.uri === '/workspace' && (request.method === 'GET' || request.method === 'HEAD')) {
+            headers.location = {value: '/workspace/'};
+            return {statusCode: 308, headers: headers};
+          }
+          if (!request.uri.startsWith('/workspace/') || /[\\]|%2e|%2f|%5c|\/\.{1,2}(?:\/|$)|\/\//i.test(request.uri)) {
+            return {statusCode: 404, headers: headers};
+          }
+          if (['GET', 'HEAD', 'POST'].indexOf(request.method) < 0) {
+            headers.allow = {value: 'GET, HEAD, POST'};
+            return {statusCode: 405, headers: headers};
+          }
+          return request;
         }
 
   Distribution:
@@ -179,6 +311,15 @@ Resources:
             OriginAccessControlId: !Ref OriginAccess
             S3OriginConfig:
               OriginAccessIdentity: ''
+          - !If
+            - HasPrivateWorkspace
+            - Id: private-workspace
+              DomainName: !Ref PrivateWorkspaceOrigin
+              OriginAccessControlId: !Ref PrivateWorkspaceAccess
+              CustomOriginConfig:
+                OriginProtocolPolicy: https-only
+                OriginSSLProtocols: [TLSv1.2]
+            - !Ref AWS::NoValue
         DefaultCacheBehavior:
           TargetOriginId: showcase
           ViewerProtocolPolicy: redirect-to-https
@@ -190,18 +331,65 @@ Resources:
           FunctionAssociations:
             - EventType: viewer-request
               FunctionARN: !GetAtt RouteRequests.FunctionARN
-        CustomErrorResponses:
-          - ErrorCode: 403
-            ResponseCode: 404
-            ResponsePagePath: /assets/not-found-v1.txt
-            ErrorCachingMinTTL: 0
-          - ErrorCode: 404
-            ErrorCachingMinTTL: 0
+        CacheBehaviors: !If
+          - HasPrivateWorkspace
+          - - PathPattern: /workspace
+              TargetOriginId: private-workspace
+              ViewerProtocolPolicy: https-only
+              AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+              CachedMethods: [GET, HEAD]
+              CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad # AWS managed CachingDisabled
+              OriginRequestPolicyId: !Ref PrivateWorkspaceRequest
+              ResponseHeadersPolicyId: !Ref PrivateWorkspaceHeaders
+              FunctionAssociations:
+                - EventType: viewer-request
+                  FunctionARN: !GetAtt PrivateWorkspaceRoutes.FunctionARN
+            - PathPattern: /workspace/*
+              TargetOriginId: private-workspace
+              ViewerProtocolPolicy: https-only
+              AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+              CachedMethods: [GET, HEAD]
+              CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad # AWS managed CachingDisabled
+              OriginRequestPolicyId: !Ref PrivateWorkspaceRequest
+              ResponseHeadersPolicyId: !Ref PrivateWorkspaceHeaders
+              FunctionAssociations:
+                - EventType: viewer-request
+                  FunctionARN: !GetAtt PrivateWorkspaceRoutes.FunctionARN
+          - !Ref AWS::NoValue
+        CustomErrorResponses: !If
+          - HasPrivateWorkspace
+          - - {ErrorCode: 403, ErrorCachingMinTTL: 0}
+            - {ErrorCode: 404, ErrorCachingMinTTL: 0}
+          - - ErrorCode: 403
+              ResponseCode: 404
+              ResponsePagePath: /assets/not-found-v1.txt
+              ErrorCachingMinTTL: 0
+            - {ErrorCode: 404, ErrorCachingMinTTL: 0}
       Tags:
         - Key: Project
           Value: RUNOPS
         - Key: Environment
           Value: showcase
+
+  PrivateWorkspaceInvokeUrl:
+    Type: AWS::Lambda::Permission
+    Condition: HasPrivateWorkspace
+    Properties:
+      FunctionName: !Sub '${PrivateWorkspaceFunctionName}:${PrivateWorkspaceAlias}'
+      Action: lambda:InvokeFunctionUrl
+      FunctionUrlAuthType: AWS_IAM
+      Principal: cloudfront.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}'
+
+  PrivateWorkspaceInvokeViaUrl:
+    Type: AWS::Lambda::Permission
+    Condition: HasPrivateWorkspace
+    Properties:
+      FunctionName: !Sub '${PrivateWorkspaceFunctionName}:${PrivateWorkspaceAlias}'
+      Action: lambda:InvokeFunction
+      InvokedViaFunctionUrl: true
+      Principal: cloudfront.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}'
 
   GitHubOidc:
     Type: AWS::IAM::OIDCProvider

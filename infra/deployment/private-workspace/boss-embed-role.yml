@@ -1,0 +1,53 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Exact cross-account role for registered-user embedding in the private RUNOPS workspace.
+Parameters:
+  EmbedRoleName:
+    Type: String
+    AllowedPattern: 'runops-quick-embed-[A-Za-z0-9_-]{1,38}'
+  ShowcaseAccountId:
+    Type: String
+    AllowedPattern: '[0-9]{12}'
+    NoEcho: true
+  ShowcaseWorkspaceRuntimeRoleName:
+    Type: String
+    AllowedPattern: 'runops-private-runtime-[A-Za-z0-9_-]{1,40}'
+  QuickUserPath:
+    Type: String
+    AllowedPattern: '[A-Za-z0-9_+=.@-]+/[A-Za-z0-9_+=.@/-]+'
+    NoEcho: true
+    Description: Exact namespace and registered Quick username, separated by a slash.
+Resources:
+  QuickEmbedBoundary:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Description: Mint registered-user Quick embeds for the approved user and site only.
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: quicksight:GenerateEmbedUrlForRegisteredUser
+            Resource: !Sub 'arn:${AWS::Partition}:quicksight:${AWS::Region}:${AWS::AccountId}:user/${QuickUserPath}'
+            Condition:
+              'ForAllValues:StringEquals':
+                quicksight:AllowedEmbeddingDomains: ['https://runops.mikegtech.com']
+              'Null':
+                quicksight:AllowedEmbeddingDomains: 'false'
+  QuickEmbedRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Ref EmbedRoleName
+      PermissionsBoundary: !Ref QuickEmbedBoundary
+      ManagedPolicyArns: [!Ref QuickEmbedBoundary]
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: sts:AssumeRole
+            Principal:
+              AWS: !Sub 'arn:${AWS::Partition}:iam::${ShowcaseAccountId}:root'
+            Condition:
+              ArnEquals:
+                aws:PrincipalArn: !Sub 'arn:${AWS::Partition}:iam::${ShowcaseAccountId}:role/${ShowcaseWorkspaceRuntimeRoleName}'
+Outputs:
+  QuickEmbedRoleArn:
+    Value: !GetAtt QuickEmbedRole.Arn
