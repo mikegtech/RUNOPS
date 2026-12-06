@@ -32,6 +32,19 @@ export function notifyOperatorSessionChange() {
   catch { /* An authenticated refresh still detects a session change. */ }
 }
 
+export function watchOperatorSessionChanges(recheck: () => void) {
+  const invalidate = (event: StorageEvent) => {
+    if (event.key === operatorSessionSignal) recheck()
+  }
+  const restore = (event: PageTransitionEvent) => { if (event.persisted) recheck() }
+  window.addEventListener('storage', invalidate)
+  window.addEventListener('pageshow', restore)
+  return () => {
+    window.removeEventListener('storage', invalidate)
+    window.removeEventListener('pageshow', restore)
+  }
+}
+
 const operatorSessionLock = 'runops.operator-session'
 
 export function updateOperatorSession<T>(input: Record<string, unknown>) {

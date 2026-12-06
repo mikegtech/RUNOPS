@@ -96,10 +96,90 @@ try {
   assert.deepEqual(browserErrors, [])
   assert.equal((await first.request.get(new URL('api/quick/mcp', workspace).href)).status(), 404)
   console.log('Verified settings return, assignment name, unassigned guidance, sign-in retry, exact POST hashes, lost-response logout across two tabs, and the inactive MCP route.')
+  await verifySignOutUpdates(browser, workspace)
   await verifyAccessScreens(browser, workspace, process.env.RUNOPS_AUTH_SCREENSHOTS)
 } finally {
   await browser.close()
   await fixture?.close()
+}
+
+async function verifySignOutUpdates(browser, workspace) {
+  const context = await browser.newContext({ serviceWorkers: 'block' })
+  const confirmationUrl = new URL('signed-out', workspace).href
+  const signedOut = { signedIn: false, preview: false, hostedSignIn: true }
+  let session = signedOut
+  let holdNextRead = false
+  const heldRead = Promise.withResolvers()
+  let logoutAttempts = 0
+  try {
+    await context.route('**/*', async route => {
+      const request = route.request()
+      const url = new URL(request.url())
+      if (url.origin !== workspace.origin || !url.pathname.startsWith(workspace.pathname)) return route.abort()
+      if (url.pathname !== '/workspace/api/experience') return route.continue()
+      if (request.method() === 'GET') {
+        if (holdNextRead) {
+          holdNextRead = false
+          await heldRead.promise
+          return route.fulfill({ json: signedOut, headers: { 'x-fixture-held-read': '1' } })
+        }
+        return route.fulfill({ json: session })
+      }
+      const { action } = request.postDataJSON()
+      if (action === 'finish-hosted-sign-in') {
+        session = { signedIn: true, preview: false, learningScope: randomUUID(), investigations: [], quickAvailable: false }
+        return route.fulfill({ json: { ...session, returnPath: '/workspace/settings' } })
+      }
+      assert.equal(action, 'sign-out')
+      session = signedOut
+      if (++logoutAttempts === 1) return route.abort()
+      return route.fulfill({ json: { ...session, logoutUrl: confirmationUrl } })
+    })
+    const confirmation = await context.newPage()
+    await confirmation.addInitScript(() => {
+      const fetchWithSignal = window.fetch.bind(window)
+      window.fetch = async (url, options) => {
+        // Deliver the delayed response even if its session check was aborted.
+        if (url === '/workspace/api/experience' && options?.method === 'GET') {
+          const response = await fetchWithSignal(url, { ...options, signal: undefined })
+          if (response.headers.get('x-fixture-held-read')) {
+            setTimeout(() => { document.documentElement.dataset.fixtureReadDelivered = 'true' }, 0)
+          }
+          return response
+        }
+        return fetchWithSignal(url, options)
+      }
+    })
+    await confirmation.goto(confirmationUrl)
+    await heading(confirmation, 'Signed out of RUNOPS').waitFor()
+    holdNextRead = true
+    const checked = confirmation.waitForRequest(request => request.method() === 'GET' && request.url().endsWith('/api/experience'))
+    await confirmation.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })))
+    await checked
+    await heading(confirmation, 'Checking your RUNOPS session…').waitFor()
+
+    const workspaceTab = await context.newPage()
+    await workspaceTab.goto(new URL('auth/complete', workspace).href)
+    await heading(workspaceTab, 'Settings').waitFor()
+    await heading(confirmation, 'We couldn’t confirm sign-out.').waitFor()
+    heldRead.resolve()
+    await confirmation.waitForFunction(() => document.documentElement.dataset.fixtureReadDelivered === 'true')
+    assert.equal(await heading(confirmation, 'Signed out of RUNOPS').count(), 0)
+
+    await workspaceTab.evaluate(() => window.addEventListener('storage', event => {
+      if (event.key === 'runops.operator-session-invalidation') document.documentElement.dataset.fixtureSessionInvalidated = 'true'
+    }))
+    await view(confirmation, 'Finish signing out').click()
+    await workspaceTab.waitForFunction(() => document.documentElement.dataset.fixtureSessionInvalidated === 'true')
+    await heading(workspaceTab, 'Operator sign-in').waitFor()
+    await view(confirmation, 'Finish signing out').click()
+    await heading(confirmation, 'Signed out of RUNOPS').waitFor()
+    assert.equal(logoutAttempts, 2)
+    console.log('Verified restored-page session checks, sibling sign-in, rejection of an older response, and sibling invalidation after a lost sign-out response.')
+  } finally {
+    heldRead.resolve()
+    await context.close()
+  }
 }
 
 async function verifyAccessScreens(browser, workspace, output) {

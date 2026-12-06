@@ -1,8 +1,8 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { SessionView } from '../experience'
 import { OperatorAccessLayout } from '../operator/access-layout'
-import { beginHostedSignIn, experienceRequest, operatorPath, updateOperatorSession } from '../operator/session'
+import { beginHostedSignIn, experienceRequest, notifyOperatorSessionChange, operatorPath, updateOperatorSession, watchOperatorSessionChanges } from '../operator/session'
 import { Button } from '../product/components'
 
 export const Route = createFileRoute('/signed-out')({
@@ -67,25 +67,42 @@ function MissingAssignment() {
 function ConfirmSignOut() {
   const [status, setStatus] = useState<'checking' | 'confirmed' | 'unconfirmed'>('checking')
   const [ending, setEnding] = useState(false)
+  const pendingCheck = useRef<AbortController>(null)
 
   useEffect(() => {
-    const request = new AbortController()
-    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10_000)])
-    experienceRequest<SessionView>(undefined, signal).then(session => {
-      if (!request.signal.aborted) setStatus(session.signedIn === false ? 'confirmed' : 'unconfirmed')
-    }).catch(() => {
-      if (!request.signal.aborted) setStatus('unconfirmed')
-    })
-    return () => request.abort()
+    function recheck() {
+      pendingCheck.current?.abort()
+      const request = new AbortController()
+      pendingCheck.current = request
+      setStatus('checking')
+      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10_000)])
+      experienceRequest<SessionView>(undefined, signal).then(session => {
+        if (!request.signal.aborted) setStatus(session.signedIn === false ? 'confirmed' : 'unconfirmed')
+      }).catch(() => {
+        if (!request.signal.aborted) setStatus('unconfirmed')
+      })
+    }
+    const stopWatching = watchOperatorSessionChanges(recheck)
+    recheck()
+    return () => {
+      stopWatching()
+      pendingCheck.current?.abort()
+    }
   }, [])
 
   async function finish() {
+    pendingCheck.current?.abort()
     setEnding(true)
     try {
       const result = await updateOperatorSession<SessionView & { logoutUrl?: string }>({ action: 'sign-out' })
       if (result.logoutUrl) { window.location.replace(result.logoutUrl); return }
       if (result.signedIn === false) setStatus('confirmed')
-    } catch { /* A deliberate retry remains available. */ }
+    } catch {
+      pendingCheck.current?.abort()
+      setStatus('unconfirmed')
+      // A lost response can follow a successful revocation.
+      notifyOperatorSessionChange()
+    }
     setEnding(false)
   }
 
