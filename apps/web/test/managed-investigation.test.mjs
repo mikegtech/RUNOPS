@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { generateKeyPairSync } from 'node:crypto'
 import { chmod, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate, setTimeout } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import test from 'node:test'
 import { exportJWK, generateKeyPair, SignJWT } from 'jose'
 import { createManagedInvestigationBroker } from '../src/server/managed-investigation.server.ts'
 import { quickMcp } from '../src/server/quick-mcp.server.ts'
+import { createQuickReadInterceptor, createQuickReadTarget, quickProofHeader, quickReadGatewayTool } from '../src/server/quick-gateway.server.ts'
 import { loadWorkspace, operatorWorkspace, readBoundInvestigation, startBoundInvestigation, approvedQuestion } from '../src/server/workspace.server.ts'
 import { calls } from './fixtures/managed-supervisor.mjs'
 import { events, owner, settings } from './fixtures/managed-context.mjs'
@@ -226,6 +230,162 @@ test('Quick MCP verifies its bearer and calls the fresh Supervisor runner throug
   assert.equal((await operatorWorkspace(ownerQuickUserArn)).investigation.execution, 'completed')
   assert.equal(await operatorWorkspace(ownerQuickUserArn + '-other'), undefined)
   assert.equal(await readBoundInvestigation(await loadWorkspace(), otherOwner), undefined)
+})
+
+test('Quick read-only catalog and target enforce the same owner, case and tool', async t => {
+  const binding = { issuer: issuer + 'Read', audience, clientId, scope: 'runops-investigations/invoke',
+    subject: owner, redirectUri: 'https://quick.example.test/callback' }
+  const { directory, writeConfiguration } = await configure(t)
+  const bundle = join(directory, 'reader')
+  await promisify(execFile)(process.execPath, [fileURLToPath(new URL('../scripts/build-quick-read.mjs', import.meta.url)), bundle])
+  const caseReaderModule = join(bundle, 'case-adapter.mjs')
+  const caseReceiptFile = join(directory, 'receipt.json')
+  const observedAt = '2026-04-08T12:30:00.000Z'
+  const evidence = [{ evidenceId: 'recorded-health', source: 'cloudwatch', observedAt, summary: 'Recorded health probe' }]
+  const writeReceipt = (evidence, independentlyVerified = true) => writeFile(caseReceiptFile, JSON.stringify({
+    ownerSubject: owner, caseKey: request.caseKey, input,
+    proof: { independentlyVerified, observedAt, view: { ...blockedView, evidence } },
+  }), { mode: 0o600 })
+  await writeReceipt(evidence)
+  const config = { quickReadOnly: true, transportVerified: false, oauth: binding, caseReaderModule, caseReceiptFile }
+  await writeConfiguration(config)
+  assert.equal(await readBoundInvestigation(await loadWorkspace(), otherOwner), undefined)
+  assert.equal(await startBoundInvestigation(await loadWorkspace(), owner), undefined)
+
+  const jwt = await generateKeyPair('RS256')
+  const jwk = await exportJWK(jwt.publicKey)
+  t.mock.method(globalThis, 'fetch', async url => {
+    assert.equal(String(url), binding.issuer + '/.well-known/jwks.json')
+    return Response.json({ keys: [{ ...jwk, kid: 'quick-read-rsa', alg: 'RS256' }] })
+  })
+  const credential = (subject = owner, kind = 'access', tokenAudience = audience, claims = {}) => new SignJWT({
+    client_id: clientId, scope: binding.scope, token_use: kind, ...(tokenAudience ? { aud: tokenAudience } : {}), ...claims,
+  }).setProtectedHeader({ alg: 'RS256', kid: 'quick-read-rsa' }).setSubject(subject)
+    .setIssuer(binding.issuer).setIssuedAt().setExpirationTime('2m').sign(jwt.privateKey)
+  const bearer = 'Bearer ' + await credential()
+  const mcpBody = (method, params) => ({ jsonrpc: '2.0', id: 1, method, params })
+  const run = async (body, authorization = bearer) => (await quickMcp(new Request(audience, { method: 'POST',
+    headers: { 'content-type': 'application/json', authorization }, body: JSON.stringify(body) }))).json()
+  const args = { investigationId: input.investigationId }
+  assert.deepEqual((await run(mcpBody('tools/list'))).result.tools.map(tool => tool.name), ['runops_get_investigation'])
+  assert.equal((await run(mcpBody('tools/call', { name: 'runops_start_investigation', arguments: args }))).error.code, -32602)
+  const mcpResult = await run(mcpBody('tools/call', { name: 'runops_get_investigation', arguments: args }))
+  const result = JSON.parse(mcpResult.result.content[0].text)
+  assert.equal(result.source, 'retained_live_bma')
+  assert.equal(result.observedAt, observedAt)
+  assert.deepEqual(result.evidence, evidence)
+
+  const signing = generateKeyPairSync('ed25519')
+  const audit = []
+  const logged = entry => audit.push(entry)
+  const intercept = createQuickReadInterceptor(binding, input.investigationId, signing.privateKey, logged)
+  const incoming = (body, authorization = bearer) => ({ interceptorInputVersion: '1.0', mcp: {
+    gatewayRequest: { body, headers: { Authorization: authorization, [quickProofHeader]: 'caller-proof', 'content-type': 'application/json' } },
+  } })
+  const tool = (arguments_, name = quickReadGatewayTool) => mcpBody('tools/call', { name, arguments: arguments_ })
+  for (const [token, check] of [['', 'bearer_missing'], ['not-bearer', 'bearer_format'],
+    ['Bearer ' + await credential(otherOwner), 'subject_mismatch'],
+    ['Bearer ' + await credential(owner, 'id'), 'token_type'],
+    ['Bearer ' + await credential(owner, 'access', null), 'audience_missing'],
+    ['Bearer ' + await credential(owner, 'access', 'https://other.example.test/'), 'audience_mismatch']]) {
+    assert.equal((await intercept(incoming(tool(args), token))).mcp.transformedGatewayResponse.statusCode, 403)
+    assert.equal(audit.at(-1).tokenCheck, check)
+  }
+  for (const body of [tool({ investigationId: 'unassigned' }), tool(args, 'runops-read___runops_start_investigation')]) {
+    assert.equal((await intercept(incoming(body))).mcp.transformedGatewayResponse.statusCode, 403)
+  }
+  const catalog = incoming(mcpBody('tools/list'))
+  const forwardedCatalog = (await intercept(catalog)).mcp.transformedGatewayRequest
+  assert.deepEqual(forwardedCatalog, { body: catalog.mcp.gatewayRequest.body })
+  assert.deepEqual(audit.at(-1), { event: 'quick_read_handshake_request', method: 'tools/list', protocolVersion: 'unreported' })
+  catalog.mcp.gatewayResponse = { statusCode: 200, body: { result: { tools: [{ name: quickReadGatewayTool }] } } }
+  assert.deepEqual((await intercept(catalog)).mcp, { transformedGatewayResponse: catalog.mcp.gatewayResponse })
+  assert.deepEqual(audit.at(-1), { event: 'quick_read_discovery', httpStatus: 200, toolCount: 1, exactReadTool: true })
+
+  const initialized = incoming({ jsonrpc: '2.0', method: 'notifications/initialized' })
+  for (const body of [{}, { body: null }]) {
+    initialized.mcp.gatewayResponse = { statusCode: 202, headers: {}, ...body }
+    assert.deepEqual((await intercept(initialized)).mcp, { transformedGatewayResponse: { statusCode: 202 } })
+    assert.deepEqual(audit.at(-1), { event: 'quick_read_handshake_response', method: 'notifications/initialized',
+      httpStatus: 202, protocolVersion: 'unreported', mcpError: false })
+  }
+
+  const proofHeaders = (await intercept(incoming(tool(args)))).mcp.transformedGatewayRequest.headers
+  assert.ok(proofHeaders[quickProofHeader])
+  assert.deepEqual(Object.keys(proofHeaders), [quickProofHeader])
+  const gatewayId = 'fixture-gateway'
+  const context = (headers, name = quickReadGatewayTool, encoded = false, gateway = { bedrockAgentCoreGatewayId: gatewayId }) => ({ clientContext: { custom: {
+    bedrockAgentCoreMessageVersion: '1.0', bedrockAgentCoreToolName: name,
+    bedrockAgentCorePropagatedHeaders: encoded ? JSON.stringify(headers) : headers, ...gateway,
+  } } })
+  const claims = new Set()
+  const targetScope = { subject: owner, investigationId: input.investigationId, gatewayResource: audience, gatewayId }
+  const target = createQuickReadTarget(targetScope, signing.publicKey,
+    async receipt => claims.has(receipt) ? false : Boolean(claims.add(receipt)), logged)
+  assert.throws(() => createQuickReadTarget({ ...targetScope, gatewayId: '' }, signing.publicKey, async () => true, logged), /Gateway ID/)
+  const unavailable = { error: 'The investigation is unavailable.' }
+  assert.deepEqual(await target(args, {}), unavailable)
+  assert.deepEqual(await target(args, context({ [quickProofHeader]: 'caller-proof' })), unavailable)
+  assert.deepEqual(await target({ investigationId: 'unassigned' }, context(proofHeaders)), unavailable)
+  assert.deepEqual(await target(args, context(proofHeaders, 'runops-read___runops_start_investigation')), unavailable)
+  for (const gateway of [{}, { bedrockAgentCoreGatewayId: 'different-gateway' }]) {
+    assert.deepEqual(await target(args, context(proofHeaders, quickReadGatewayTool, false, gateway)), unavailable)
+    assert.equal(audit.at(-1).reason, 'invoking_gateway')
+  }
+  assert.equal(claims.size, 0, 'missing or wrong invocation Gateway must leave a valid signed proof unused')
+  const read = await target(args, context(proofHeaders))
+  assert.deepEqual(read.evidence, evidence)
+  assert.equal(read.observedAt, observedAt)
+  assert.equal(read.status, 'blocked')
+  assert.equal(read.readReceipt, audit.at(-1).receipt)
+  assert.deepEqual(await target(args, context(proofHeaders, quickReadGatewayTool, true)), unavailable)
+  assert.equal(audit.at(-1).reason, 'replay')
+
+  const compatible = createQuickReadInterceptor(binding, input.investigationId, signing.privateKey, logged, true)
+  assert.throws(() => createQuickReadInterceptor({ ...binding, scope }, input.investigationId, signing.privateKey, logged, true))
+  const withoutAudience = 'Bearer ' + await credential(owner, 'access', null)
+  assert.equal((await quickMcp(new Request(audience, { method: 'POST', headers: { authorization: withoutAudience } }))).status, 401)
+  const compatibleCatalog = await compatible(incoming(mcpBody('tools/list'), withoutAudience))
+  assert.equal(compatibleCatalog.mcp.transformedGatewayRequest.body.method, 'tools/list')
+  for (const [token, check] of [
+    ['Bearer ' + await credential(owner, 'access', 'https://other.example.test/'), 'audience_mismatch'],
+    ['Bearer ' + await credential(otherOwner, 'access', null), 'subject_mismatch'],
+    ['Bearer ' + await credential(owner, 'id', null), 'token_type'],
+    ['Bearer ' + await credential(owner, 'access', null, { client_id: 'other-client' }), 'client_mismatch'],
+    ['Bearer ' + await credential(owner, 'access', null, { scope: 'runops/write' }), 'scope_mismatch'],
+  ]) {
+    assert.equal((await compatible(incoming(tool(args), token))).mcp.transformedGatewayResponse.statusCode, 403)
+    assert.equal(audit.at(-1).tokenCheck, check)
+  }
+  const boundProof = (await compatible(incoming(tool(args), withoutAudience))).mcp.transformedGatewayRequest.headers
+  let crossGatewayClaimed = false
+  const otherGateway = createQuickReadTarget({ ...targetScope, gatewayResource: 'https://other.example.test/' },
+    signing.publicKey, async () => { crossGatewayClaimed = true; return true }, logged)
+  assert.deepEqual(await otherGateway(args, context(boundProof)), unavailable)
+  assert.equal(crossGatewayClaimed, false)
+  assert.deepEqual((await target(args, context(boundProof))).evidence, evidence)
+  assert.doesNotMatch(JSON.stringify(audit), new RegExp(owner + '|staged-investigation|Bearer'))
+
+  await writeReceipt([])
+  const nextProof = async () => (await intercept(incoming(tool(args)))).mcp.transformedGatewayRequest.headers
+  const blocked = await target(args, context(await nextProof()))
+  assert.equal(blocked.status, 'blocked')
+  assert.equal(blocked.source, 'retained_live_bma')
+  assert.equal(blocked.observedAt, observedAt)
+  assert.deepEqual(blocked.evidence, [])
+  assert.equal(blocked.recommendation.disposition, 'ask_for_evidence')
+  assert.equal(blocked.recommendation.explanationOrigin, 'runops_normalized')
+  assert.equal(blocked.readReceipt, audit.at(-1).receipt)
+  assert.equal(audit.at(-1).evidenceCount, 0)
+  await writeReceipt([], false)
+  assert.deepEqual(await target(args, context(await nextProof())), unavailable)
+
+  await writeConfiguration({ ...config, quickReadOnly: false, oauth: { ...binding, scope } })
+  const standardToken = await new SignJWT({ client_id: clientId, scope, token_use: 'access' })
+    .setProtectedHeader({ alg: 'RS256', kid: 'quick-read-rsa' }).setSubject(owner).setAudience(audience)
+    .setIssuer(binding.issuer).setIssuedAt().setExpirationTime('2m').sign(jwt.privateKey)
+  assert.deepEqual((await run(mcpBody('tools/list'), 'Bearer ' + standardToken)).result.tools.map(tool => tool.name),
+    ['runops_start_investigation', 'runops_get_investigation'])
 })
 
 test('wrong session Context lease closes and prevents the provider turn', async t => {
