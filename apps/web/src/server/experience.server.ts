@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { GenerateEmbedUrlForRegisteredUserCommand, QuickSightClient } from '@aws-sdk/client-quicksight'
 import { AssumeRoleCommand, STSClient } from '@aws-sdk/client-sts'
 import { isScenario, type InvestigationReservation, type QuickEmbed, type SessionView } from '../experience'
-import { approvedHost, hostedConfig, hostedLogoutUrl, hostMatches, quickFrameOrigin, quickUserInAccount, transactionCookieValue, unavailable } from './hosted-auth.server'
+import { approvedHost, authorizedReturnPath, hostedConfig, hostedLogoutUrl, hostMatches, quickFrameOrigin, quickUserInAccount, transactionCookieValue, unavailable } from './hosted-auth.server'
 import { hostedRuntime } from './hosted-runtime.server'
 import { stateKey } from './hosted-state.server'
 import { operatorWorkspace } from './workspace.server'
@@ -14,6 +14,7 @@ const previewOrigin = 'http://localhost:3000'
 
 interface Operator {
   owner: string
+  displayName?: string
   preview: boolean
   learningScope: string
   quickUserArn?: string
@@ -54,12 +55,16 @@ function forgetSession(token: string, operator: Operator) {
   if (operator.preview) reservations.delete(operator.owner)
 }
 
-async function currentSession(request: Request) {
-  const url = new URL(request.url)
-  const name = url.protocol === 'https:' ? hostedSessionCookie : sessionCookie
+function sessionToken(request: Request, name: string) {
   const matching = request.headers.get('cookie')?.split(';').map(part => part.trim()).filter(part => part.startsWith(name + '='))
   const token = matching?.length === 1 ? matching[0]!.slice(name.length + 1) : undefined
-  if (!token || !/^[a-f0-9]{64}$/.test(token)) return
+  return token && /^[a-f0-9]{64}$/.test(token) ? token : undefined
+}
+
+async function currentSession(request: Request) {
+  const url = new URL(request.url)
+  const token = sessionToken(request, url.protocol === 'https:' ? hostedSessionCookie : sessionCookie)
+  if (!token) return
   if (url.protocol === 'https:') {
     const config = hostedConfig()
     const store = hostedRuntime()?.store
@@ -74,7 +79,7 @@ async function currentSession(request: Request) {
       await store.remove(key, saved.revision)
       return
     }
-    return { token, operator }
+    return { token, operator: { ...operator, displayName: identity.displayName } }
   }
   const operator = sessions.get(token)
   if (!operator || operator.hosted) return
@@ -129,6 +134,7 @@ async function sessionView(operator?: Operator, request?: Request): Promise<Sess
   return {
     signedIn: true,
     preview: operator.preview,
+    displayName: operator.displayName,
     learningScope: operator.learningScope,
     investigations: operator.preview ? reservations.get(operator.owner) ?? [] : [],
     ...(operator.hosted ? { quickAvailable: hostedQuickEnabled() }
@@ -227,10 +233,19 @@ export async function updateExperience(request: Request) {
   }
 
   const input = await request.json().catch(() => null)
+  if (input?.action === 'sign-out' && hosted) {
+    const runtime = hostedRuntime()
+    if (!runtime) return unavailable()
+    const token = sessionToken(request, hostedSessionCookie)
+    if (token) await runtime.store.remove(stateKey('session', token))
+    await runtime.login.cancel(request)
+    return reply({ ...await sessionView(undefined, request), logoutUrl: hostedLogoutUrl(hosted) }, 200,
+      cookieValue('', 0, origin), transactionCookieValue())
+  }
   const current = await currentSession(request)
   if (input?.action === 'begin-hosted-sign-in') {
     const runtime = hostedRuntime()
-    return hosted && runtime && !current ? runtime.login.start(request, hosted) : unavailable()
+    return hosted && runtime && !current ? runtime.login.start(request, hosted, input.returnPath) : unavailable()
   }
   if (input?.action === 'finish-hosted-sign-in') {
     const config = hostedConfig()
@@ -239,11 +254,13 @@ export async function updateExperience(request: Request) {
     const result = await runtime.login.finish(request, config)
     const maxAge = result ? Math.min(sessionSeconds, Math.floor((result.expiresAt - Date.now()) / 1000)) : 0
     if (!result || maxAge < 1) return reply({ error: 'Operator sign-in was unavailable.' }, 401, transactionCookieValue())
-    const { owner, quickUserArn, issuer, subject } = result.identity
+    const { owner, quickUserArn, issuer, subject, displayName } = result.identity
     const token = randomBytes(32).toString('hex')
-    const operator = { owner, quickUserArn, hosted: { issuer, subject }, learningScope: randomUUID(), preview: false, expiresAt: Date.now() + maxAge * 1000 }
+    const operator = { owner, quickUserArn, displayName, hosted: { issuer, subject }, learningScope: randomUUID(), preview: false, expiresAt: Date.now() + maxAge * 1000 }
+    const view = await sessionView(operator, request)
+    const returnPath = authorizedReturnPath(result.returnPath, view.signedIn ? view.workspace?.investigation?.view.investigationId : undefined)
     if (!await runtime.store.put(stateKey('session', token), { revision: randomUUID(), expiresAt: operator.expiresAt, value: operator })) return unavailable()
-    return reply(await sessionView(operator, request), 200, cookieValue(token, maxAge, origin), transactionCookieValue())
+    return reply({ ...view, returnPath }, 200, cookieValue(token, maxAge, origin), transactionCookieValue())
   }
   if (input?.action === 'sign-in') {
     if (origin.protocol !== 'http:' || origin.hostname !== 'localhost' || new URL(request.url).origin !== origin.origin
@@ -263,15 +280,6 @@ export async function updateExperience(request: Request) {
       return reply({ matches: operator.quickUserArn !== undefined && input.learningScope === operator.learningScope
         && (!operator.hosted || hostedQuickEnabled()) })
     case 'sign-out': {
-      if (operator.hosted) {
-        const config = hostedConfig()
-        const runtime = hostedRuntime()
-        if (!config || !runtime) return unavailable()
-        await runtime.store.remove(stateKey('session', token))
-        await runtime.login.cancel(request)
-        return reply({ ...await sessionView(undefined, request), logoutUrl: hostedLogoutUrl(config) }, 200,
-          cookieValue('', 0, origin), transactionCookieValue())
-      }
       forgetSession(token, operator)
       return reply(await sessionView(undefined, request), 200, cookieValue('', 0, origin))
     }

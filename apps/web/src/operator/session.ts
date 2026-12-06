@@ -16,6 +16,14 @@ export async function experienceRequest<T>(input?: Record<string, unknown>, sign
   if (!response.ok) throw new Error(result.error || 'RUNOPS is unavailable.')
   return result
 }
+
+export async function beginHostedSignIn(returnPath: string) {
+  if (!navigator.locks) throw new Error('This browser cannot synchronize operator sign-in.')
+  const { authorizationUrl } = await experienceRequest<{ authorizationUrl: string }>(
+    { action: 'begin-hosted-sign-in', returnPath }, AbortSignal.timeout(10_000))
+  window.location.assign(authorizationUrl)
+}
+
 // Sibling tabs receive only an invalidation signal. The server still decides the active session.
 export const operatorSessionSignal = 'runops.operator-session-invalidation'
 

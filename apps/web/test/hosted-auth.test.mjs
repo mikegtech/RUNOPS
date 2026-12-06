@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import test from 'node:test'
 import { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb'
 import { exportJWK, generateKeyPair, SignJWT } from 'jose'
-import { createHostedLogin, hostedConfig, hostedLogoutUrl, hostMatches } from '../src/server/hosted-auth.server.ts'
+import { authorizedReturnPath, createHostedLogin, hostedConfig, hostedLogoutUrl, hostMatches } from '../src/server/hosted-auth.server.ts'
 import { dynamoHostedState } from '../src/server/hosted-runtime.server.ts'
 
 const origin = 'https://workspace.example.test'
@@ -62,8 +62,8 @@ function harness(claims = {}, pause) {
     return Response.json({ id_token: token, access_token: 'dummy-access', refresh_token: 'dummy-refresh' })
   }
   const worker = () => createHostedLogin(store, fetcher)
-  return { worker, exchanges: () => exchanges, async start(first = worker()) {
-    const response = await first.start(signInRequest(), config)
+  return { worker, exchanges: () => exchanges, async start(first = worker(), returnPath) {
+    const response = await first.start(signInRequest(), config, returnPath)
     assert.equal(response.status, 200)
     assert.match(response.headers.get('set-cookie'), /^__Host-runops_login=.{43}; Path=\/; Secure; HttpOnly; SameSite=Lax;/)
     authorization = new URL((await response.json()).authorizationUrl)
@@ -79,7 +79,7 @@ function harness(claims = {}, pause) {
 
 test('Cognito code and browser-cookie transaction survive separate workers and complete only once', async () => {
   const fixture = harness()
-  const { state, cookie } = await fixture.start()
+  const { state, cookie } = await fixture.start(fixture.worker(), '/workspace/settings')
   const req = () => callbackRequest(cookie, state)
   const results = await Promise.all([fixture.worker().callback(req(), config), fixture.worker().callback(req(), config)])
   assert.equal(fixture.exchanges(), 1)
@@ -87,6 +87,7 @@ test('Cognito code and browser-cookie transaction survive separate workers and c
   assert.ok(results.every(value => !value.headers.has('set-cookie') && value.headers.get('cache-control') === 'private, no-store'))
   const completion = await Promise.all([fixture.worker().finish(sessionRequest(cookie), config), fixture.worker().finish(sessionRequest(cookie), config)])
   assert.deepEqual(completion.filter(Boolean).map(value => value.identity), [identity])
+  assert.deepEqual(completion.filter(Boolean).map(value => value.returnPath), ['/workspace/settings'])
   assert.equal(new URL(hostedLogoutUrl(config)).searchParams.get('logout_uri'), origin + '/workspace/signed-out')
 })
 
@@ -105,13 +106,37 @@ test('checks the exact browser origin, callback state and single host-only cooki
 
 test('accepts only a signed, current ID token for the pinned client, IdP, nonce and assigned subject', async () => {
   for (const claims of [{ aud: 'other-client' }, { iss: 'https://other.example.test' }, { nonce: 'wrong' }, { token_use: 'access' },
-    { sub: 'unassigned' }, { identities: [{ providerName: provider, providerType: 'SAML' }] }, { identities: [] }, { exp: 1 }]) {
+    { sub: 'unassigned', nonce: 'wrong' }, { identities: [{ providerName: provider, providerType: 'SAML' }] }, { identities: [] }, { exp: 1 }]) {
     const fixture = harness(claims)
     const { state, cookie } = await fixture.start()
     const response = await fixture.worker().callback(callbackRequest(cookie, state), config)
     assert.equal(response.headers.get('location'), '/workspace/signed-out?reason=sign-in')
     assert.equal(await fixture.worker().finish(sessionRequest(cookie), config), undefined)
   }
+})
+
+test('a verified unassigned subject gets access instructions while canceled sign-in can be retried', async () => {
+  const unassigned = harness({ sub: 'unassigned' })
+  const { state, cookie } = await unassigned.start()
+  const denied = await unassigned.worker().callback(callbackRequest(cookie, state), config)
+  assert.equal(denied.headers.get('location'), '/workspace/signed-out?reason=unassigned')
+  assert.equal(denied.headers.has('set-cookie'), false)
+  assert.equal(await unassigned.worker().finish(sessionRequest(cookie), config), undefined)
+  const canceled = harness()
+  const attempt = await canceled.start(canceled.worker(), '/workspace/settings')
+  const req = new Request(callback + '?error=access_denied&state=' + attempt.state, { headers: { cookie: attempt.cookie } })
+  assert.equal((await canceled.worker().callback(req, config)).headers.get('location'), '/workspace/signed-out?reason=sign-in#/workspace/settings')
+  assert.equal(canceled.exchanges(), 0)
+})
+
+test('returns to a workspace destination and only opens the investigation in the verified operator view', () => {
+  const investigation = '/workspace/investigations/assigned-case'
+  assert.equal(authorizedReturnPath('/workspace/settings'), '/workspace/settings')
+  assert.equal(authorizedReturnPath(investigation, 'assigned-case'), investigation)
+  assert.equal(authorizedReturnPath(investigation, 'different-case'), '/workspace/investigations')
+  assert.equal(authorizedReturnPath(investigation), '/workspace/investigations')
+  for (const path of [undefined, 'https://example.test', '//example.test', '/workspace/auth/complete', '/workspace/api/experience',
+    '/workspace/settings/..', '/workspace/investigations/%2Fsettings']) assert.equal(authorizedReturnPath(path), '/workspace/')
 })
 
 test('logout cancellation cannot restore a pending sign-in after its token exchange completes', async () => {
@@ -133,8 +158,11 @@ test('requires an explicit one-to-one issuer, operator and account-scoped Quick 
     RUNOPS_QUICK_ACCOUNT_ID: '0'.repeat(12) }
   const mapping = { iss: issuer, sub, operatorRef: identity.owner, quickUserArn: userArn }
   assert.deepEqual(hostedConfig({ ...env, RUNOPS_HOSTED_OPERATORS: JSON.stringify([mapping]) })?.operators.get(sub), identity)
+  assert.equal(hostedConfig({ ...env, RUNOPS_HOSTED_OPERATORS: JSON.stringify([{ ...mapping, displayName: 'Fixture Operator' }]) })
+    ?.operators.get(sub)?.displayName, 'Fixture Operator')
+  assert.equal(hostedConfig({ ...env, RUNOPS_HOSTED_OPERATORS: '[]' })?.operators.size, 0)
   for (const invalid of [[{ ...mapping, iss: origin }], [{ ...mapping, quickUserArn: userArn.replace('0'.repeat(12), '1'.repeat(12)) }],
-    [mapping, { ...mapping, sub: 'second-subject' }], [{ ...mapping, sub: undefined }]]) {
+    [mapping, { ...mapping, sub: 'second-subject' }], [{ ...mapping, sub: undefined }], [{ ...mapping, displayName: ' ' }]]) {
     assert.equal(hostedConfig({ ...env, RUNOPS_HOSTED_OPERATORS: JSON.stringify(invalid) }), undefined)
   }
 })
