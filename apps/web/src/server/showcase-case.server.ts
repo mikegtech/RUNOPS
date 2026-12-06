@@ -11,7 +11,7 @@ const maxAssignmentMs = 24 * 60 * 60 * 1000
 const ticketMs = 90_000
 
 export type ShowcaseAssignment = {
-  grantId: string; operator: HostedIdentity; webClientId: string; connector: QuickBinding; fixedAgentId: string
+  grantId: string; operator: HostedIdentity; webClientId: string; connector: QuickBinding; fixedAgentId: string; gatewayId: string
   caseKey: string; investigationId: string; targetRef: string; retainedOwnerSubject: string; receiptSha256: string
   approvedAt: number; expiresAt: number
 }
@@ -35,8 +35,8 @@ export function showcaseAssignment(env = process.env, now = Date.now()): Showcas
     const principal = record(item?.operator)
     const connector = oauthBinding(item?.connector, true)
     if (!item || !connector || !principal) return
-    const { grantId, webClientId, fixedAgentId, caseKey, investigationId, targetRef, retainedOwnerSubject, receiptSha256 } = item
-    if (!isRef(grantId) || !isRef(webClientId) || webClientId === connector.clientId || !isRef(fixedAgentId)
+    const { grantId, webClientId, fixedAgentId, gatewayId, caseKey, investigationId, targetRef, retainedOwnerSubject, receiptSha256 } = item
+    if (!isRef(grantId) || !isRef(webClientId) || webClientId === connector.clientId || !isRef(fixedAgentId) || !isRef(gatewayId)
       || !isRef(caseKey) || !isRef(investigationId) || !isRef(targetRef) || !isRef(retainedOwnerSubject)
       || typeof receiptSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(receiptSha256)
       || !isRef(principal.owner) || !quickUserInAccount(principal.quickUserArn, env)
@@ -47,7 +47,7 @@ export function showcaseAssignment(env = process.env, now = Date.now()): Showcas
     const expiresAt = Date.parse(item.expiresAt)
     if (!active({ approvedAt, expiresAt }, now)) return
     return { grantId, operator: { issuer: connector.issuer, subject: connector.subject, owner: principal.owner, quickUserArn: principal.quickUserArn },
-      webClientId, connector, fixedAgentId, caseKey, investigationId, targetRef, retainedOwnerSubject, receiptSha256, approvedAt, expiresAt }
+      webClientId, connector, fixedAgentId, gatewayId, caseKey, investigationId, targetRef, retainedOwnerSubject, receiptSha256, approvedAt, expiresAt }
   } catch {
     return
   }
@@ -56,7 +56,7 @@ export function showcaseAssignment(env = process.env, now = Date.now()): Showcas
 function permitScope(a: ShowcaseAssignment) {
   const scope = JSON.stringify([a.operator.issuer, a.operator.subject, a.operator.owner, a.operator.quickUserArn, a.webClientId, a.connector.clientId,
     a.connector.audience, a.connector.scope, a.connector.redirectUri, a.investigationId, a.caseKey, a.targetRef, a.retainedOwnerSubject,
-    a.fixedAgentId, a.receiptSha256, a.approvedAt, a.expiresAt])
+    a.fixedAgentId, a.gatewayId, a.receiptSha256, a.approvedAt, a.expiresAt])
   return createHash('sha256').update(scope).digest('hex')
 }
 
@@ -81,9 +81,11 @@ export async function readShowcaseCase(a: ShowcaseAssignment, read: ReceiptSourc
       || !Number.isFinite(Date.parse(proof.observedAt)) || Date.parse(proof.observedAt) > a.approvedAt) return
     const projection = scopedProjection(reported, { investigationId: a.investigationId, targetRef: a.targetRef, question: approvedQuestion })
     if (!projection || projection.status !== reported.status || !Array.isArray(reported.evidence)
-      || projection.evidence.length !== reported.evidence.length || !projection.evidence.length
+      || projection.evidence.length !== reported.evidence.length
       || new Set(projection.evidence.map(item => item.evidenceId)).size !== projection.evidence.length
       || (reported.recommendation !== undefined && !projection.recommendation)) return
+    if (!projection.evidence.length && (projection.status !== 'blocked' || projection.recommendation?.disposition !== 'ask_for_evidence'
+      || projection.recommendation.explanationOrigin !== 'runops_normalized')) return
     const { targetRef: _target, ...view } = projection
     return { view, source: 'retained_live_bma', observedAt: proof.observedAt }
   } catch {

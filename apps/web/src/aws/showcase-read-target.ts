@@ -18,7 +18,7 @@ export async function handler(input: unknown, context: unknown) {
     database ??= new DynamoDBClient({ region: process.env.RUNOPS_HOSTED_STATE_REGION ?? process.env.AWS_REGION ?? 'us-east-1', maxAttempts: 2 })
     const store = dynamoHostedState(database, table)
     const target = createShowcaseReadTarget({ subject: assignment.connector.subject, investigationId: assignment.investigationId,
-      gatewayResource: assignment.connector.audience }, verificationKey,
+      gatewayResource: assignment.connector.audience, gatewayId: assignment.gatewayId }, verificationKey,
       event => console.info(JSON.stringify({ ...event, lane: 'showcase_retained' })), async ticket => {
         if (!await useShowcaseTicket(store, assignment, ticket)) return
         return readShowcaseCase(assignment)
