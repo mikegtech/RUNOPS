@@ -134,7 +134,8 @@ export function proposeOperation(previous: Simulation, target: string, operation
   return { state: next, id }
 }
 
-export type ApprovalAction = 'approve' | 'reject' | 'revise' | 'resubmit' | 'execute' | 'verify' | 'expire'
+export const approvalActions = ['approve', 'reject', 'revise', 'resubmit', 'execute', 'verify', 'expire'] as const
+export type ApprovalAction = typeof approvalActions[number]
 
 export function advanceApproval(previous: Simulation, id: string, action: ApprovalAction, environment: string) {
   const state = structuredClone(previous)
@@ -211,4 +212,19 @@ export function simulateDenial(previous: Simulation, target: string, challenge =
   tick(state)
   state.denials.unshift({ time: clockText(state.clock), agent: target, observed: statusOf(state, agent), challenge })
   return state
+}
+
+export type SimulationCommand = ['clock'] | ['collect', string] | ['deny', string, number]
+  | ['proposal', string, 'Quarantine agent' | 'Reinstate agent', string?] | ['approval', string, ApprovalAction]
+
+export function runSimulationCommand(state: Simulation, scope: string, command: SimulationCommand): {
+  state: Simulation; id?: string; message?: string
+} {
+  switch (command[0]) {
+    case 'clock': return { state: advanceClock(state, 60) }
+    case 'collect': return collectInvestigation(state, command[1])
+    case 'deny': return { state: simulateDenial(state, command[1], command[2]) }
+    case 'proposal': return proposeOperation(state, command[1], command[2], command[3])
+    case 'approval': return advanceApproval(state, command[1], command[2], scope)
+  }
 }

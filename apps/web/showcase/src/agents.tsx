@@ -6,7 +6,7 @@ import { useDemo } from './context'
 import { agents } from './fixtures'
 import type { Agent } from './model'
 import { ActualEvidenceBoundary, CaseLink, EvidenceRows, MissingRecord } from './records'
-import { agentById, proposeOperation, statusOf } from './simulation'
+import { agentById, statusOf } from './simulation'
 
 const groups = ['All sources', 'AWS Registry', 'Application session']
 const statuses = ['All statuses', 'Healthy', 'Degraded', 'Offline', 'Quarantined']
@@ -67,7 +67,7 @@ export function Agents({ id }: { id?: string }) {
 const detailTabs = ['agent-operations', 'agent-capabilities', 'agent-evidence'] as const satisfies Subsection[]
 
 export function AgentDetail({ agent }: { agent: Agent }) {
-  const { state, setState } = useDemo()
+  const { state, run } = useDemo()
   const { ask, environment, dialog, go, notify, subsection, setSubsection } = useProduct()
   const tab = detailTabs.find(item => item === subsection) ?? 'agent-operations'
   const status = statusOf(state, agent)
@@ -80,10 +80,9 @@ export function AgentDetail({ agent }: { agent: Agent }) {
   ]} /></Panel>
 
   function prepare() {
-    const result = proposeOperation(state, agent.id, status === 'Quarantined' ? 'Reinstate agent' : 'Quarantine agent')
-    setState(result.state)
+    const result = run(['proposal', agent.id, status === 'Quarantined' ? 'Reinstate agent' : 'Quarantine agent'])
     if (result.id) go({ section: 'approvals', record: result.id })
-    else notify('Reinstatement requires verified containment first.')
+    else notify(result.message ?? 'Reinstatement requires verified containment first.')
   }
 
   return <>

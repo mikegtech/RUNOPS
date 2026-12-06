@@ -16,6 +16,7 @@
     "test:showcase:browser": "node showcase/browser-acceptance.mjs",
     "test:help:browser": "node showcase/help-browser.mjs",
     "test:context:browser": "node showcase/context-browser.mjs",
+    "test:demo-persona:browser": "node showcase/demo-persona-browser.mjs",
     "test:operator:browser": "node test/operator-browser.mjs"
   },
   "dependencies": {
