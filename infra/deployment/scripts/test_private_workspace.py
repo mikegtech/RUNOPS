@@ -63,7 +63,17 @@ class PrivateWorkspaceTest(unittest.TestCase):
         runtime = policy(resources, "WorkspaceRuntimeBoundary")
         self.assertEqual(set(runtime[1]["Action"]), {"dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"})
         self.assertEqual(runtime[1]["Condition"]["Null"], {"dynamodb:LeadingKeys": "false"})
-        self.assertEqual(runtime[2]["Resource"], {"Ref": "BossQuickEmbedRoleArn"})
+        self.assertEqual(runtime[2]["If"], [
+            "CanAssumeBossEmbedRole", {
+                "Sid": "AssumeApprovedQuickEmbedRole", "Effect": "Allow", "Action": "sts:AssumeRole",
+                "Resource": {"Ref": "BossQuickEmbedRoleArn"},
+            }, {"Ref": "AWS::NoValue"},
+        ])
+        parameters = self.showcase["Parameters"]
+        self.assertEqual(parameters["EnableBossEmbedAssumption"]["Default"], "false")
+        self.assertEqual(parameters["EnablePrivateReleaseRole"]["Default"], "false")
+        for resource in ("PrivateDeployBoundary", "PrivateDeployRole"):
+            self.assertEqual(resources[resource]["Condition"], "HasPrivateReleaseRole")
         self.assertEqual(runtime[3]["If"][0], "WorkspaceReadsCase")
         self.assertEqual(self.showcase["Parameters"]["CaseReaderRoleName"]["Default"], "")
         self.assertEqual(resources["CaseReaderRole"]["Condition"], "HasCaseReader")
