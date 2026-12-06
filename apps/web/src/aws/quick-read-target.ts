@@ -30,6 +30,8 @@ async function claimReceipt(receipt: string, expiresAt: number) {
 }
 
 async function prepare() {
+  const gatewayId = process.env.RUNOPS_QUICK_READ_GATEWAY_ID
+  if (!gatewayId) throw new Error('Expected Gateway ID is unavailable.')
   const directory = await mkdtemp('/tmp/runops-read-')
   const caseReceiptFile = join(directory, 'retained.json')
   const configPath = join(directory, 'workspace.json')
@@ -43,7 +45,7 @@ async function prepare() {
   const workspace = await loadWorkspace()
   if (!workspace?.ownerSubject || !workspace.oauth) throw new Error('The private RUNOPS mapping is unavailable.')
   return createQuickReadTarget({
-    subject: workspace.ownerSubject, investigationId: workspace.boundCase.investigationId, gatewayResource: workspace.oauth.audience,
+    subject: workspace.ownerSubject, investigationId: workspace.boundCase.investigationId, gatewayResource: workspace.oauth.audience, gatewayId,
   }, verificationKey, claimReceipt, outcome => console.info(JSON.stringify(outcome)))
 }
 
