@@ -237,7 +237,8 @@ Resources:
           Cookies: !Ref PrivateWorkspaceCookies
         HeadersConfig:
           HeaderBehavior: whitelist
-          Headers: [Origin, Content-Type, x-amz-content-sha256]
+          # CloudFront's Lambda origin signer handles the viewer's payload hash.
+          Headers: [Origin, Content-Type]
         QueryStringsConfig: {QueryStringBehavior: all}
 
   PrivateWorkspaceHeaders:

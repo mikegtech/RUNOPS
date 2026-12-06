@@ -126,7 +126,10 @@ class PrivateWorkspaceTest(unittest.TestCase):
         self.assertTrue(all(path["CachePolicyId"] == "4135ea2d-6df8-44a3-9df3-4b5a84be39ad" for path in private_paths))
         request_policy = resources["PrivateWorkspaceRequest"]["Properties"]["OriginRequestPolicyConfig"]
         self.assertEqual(request_policy["CookiesConfig"]["Cookies"], {"Ref": "PrivateWorkspaceCookies"})
-        self.assertEqual(request_policy["HeadersConfig"]["Headers"], ["Origin", "Content-Type", "x-amz-content-sha256"])
+        self.assertEqual(request_policy["HeadersConfig"], {
+            "HeaderBehavior": "whitelist",
+            "Headers": ["Origin", "Content-Type"],
+        })
         private_headers = resources["PrivateWorkspaceHeaders"]["Properties"]["ResponseHeadersPolicyConfig"]
         self.assertNotIn("CorsConfig", private_headers)
         self.assertNotIn("ContentSecurityPolicy", private_headers["SecurityHeadersConfig"])
