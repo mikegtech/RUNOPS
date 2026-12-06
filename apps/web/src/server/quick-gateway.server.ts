@@ -11,7 +11,8 @@ const discoveryMethods = new Set(['initialize', 'notifications/initialized', 'pi
 const mcpVersions = new Set(['2025-03-26', '2025-06-18', '2025-11-25', '2026-07-28'])
 
 type Audit = (outcome: Record<string, string | number | boolean>) => void
-type TargetScope = { subject: string; investigationId: string; gatewayResource: string }
+type ProofScope = { subject: string; investigationId: string; gatewayResource: string }
+type TargetScope = ProofScope & { gatewayId: string }
 
 function header(headers: unknown, name: string) {
   const matching = Object.entries(record(headers) ?? {}).filter(([key]) => key.toLowerCase() === name)
@@ -22,7 +23,7 @@ function protocolVersion(value: unknown) {
   return typeof value === 'string' && mcpVersions.has(value) ? value : 'unreported'
 }
 
-function signedProof(scope: TargetScope, key: KeyObject) {
+function signedProof(scope: ProofScope, key: KeyObject) {
   const iat = Math.floor(Date.now() / 1000)
   const data = Buffer.from(JSON.stringify({
     v: 2, sub: scope.subject, tool: quickReadGatewayTool, investigationId: scope.investigationId, aud: scope.gatewayResource,
@@ -31,7 +32,7 @@ function signedProof(scope: TargetScope, key: KeyObject) {
   return data.toString('base64url') + '.' + sign(null, data, key).toString('base64url')
 }
 
-function verifyProof(encoded: string | undefined, scope: TargetScope, key: KeyObject) {
+function verifyProof(encoded: string | undefined, scope: ProofScope, key: KeyObject) {
   if (!encoded || encoded.length > 1800 || !/^[\w-]+\.[\w-]+$/.test(encoded)) return
   try {
     const [raw, digest] = encoded.split('.')
@@ -89,7 +90,7 @@ export function createQuickReadInterceptor(binding: QuickBinding, investigationI
       // headers alone, including those on bodyless notifications.
       return response({ transformedGatewayResponse: {
         statusCode: status || 200,
-        body: observed.body === undefined ? {} : observed.body,
+        ...(observed.body == null ? {} : { body: observed.body }),
       } })
     }
 
@@ -131,9 +132,14 @@ function propagatedHeaders(value: unknown) {
 export function createQuickReadTarget(scope: TargetScope, verificationKey: KeyObject,
   claimReceipt: (receipt: string, expiresAt: number) => Promise<boolean>, audit: Audit,
   workspace: typeof loadWorkspace = loadWorkspace) {
+  if (!scope.gatewayId || !/^[A-Za-z0-9_-]{1,128}$/.test(scope.gatewayId)) throw new Error('Expected Gateway ID is unavailable.')
   return async (input: unknown, context: unknown) => {
     const custom = record(record(record(context)?.clientContext)?.custom)
     const unavailable = { error: 'The investigation is unavailable.' }
+    if (custom?.bedrockAgentCoreGatewayId !== scope.gatewayId) {
+      audit({ event: 'quick_read_target_denied', reason: 'invoking_gateway' })
+      return unavailable
+    }
     const proof = verifyProof(header(propagatedHeaders(custom?.bedrockAgentCorePropagatedHeaders), quickProofHeader), scope, verificationKey)
     if (custom?.bedrockAgentCoreMessageVersion !== '1.0' || custom.bedrockAgentCoreToolName !== quickReadGatewayTool
       || !quickCaseMatches(input, scope.investigationId) || !proof) {
@@ -151,7 +157,8 @@ export function createQuickReadTarget(scope: TargetScope, verificationKey: KeyOb
         return unavailable
       }
       const result = await readBoundInvestigation(config, scope.subject)
-      if (!result || result.source !== 'retained_live_bma' || !result.view.evidence.length) return unavailable
+      if (!result || result.source !== 'retained_live_bma' || (!result.view.evidence.length
+        && (result.view.status !== 'blocked' || result.view.recommendation?.disposition !== 'ask_for_evidence'))) return unavailable
       audit({ event: 'quick_read_returned', receipt: proof.receipt, source: result.source,
         status: result.view.status, evidenceCount: result.view.evidence.length })
       return { ...quickInvestigationResult(result), readReceipt: proof.receipt }

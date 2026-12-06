@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { generateKeyPairSync } from 'node:crypto'
 import { chmod, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate, setTimeout } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import test from 'node:test'
 import { exportJWK, generateKeyPair, SignJWT } from 'jose'
 import { createManagedInvestigationBroker } from '../src/server/managed-investigation.server.ts'
@@ -234,15 +236,17 @@ test('Quick read-only catalog and target enforce the same owner, case and tool',
   const binding = { issuer: issuer + 'Read', audience, clientId, scope: 'runops-investigations/invoke',
     subject: owner, redirectUri: 'https://quick.example.test/callback' }
   const { directory, writeConfiguration } = await configure(t)
-  const caseReaderModule = join(directory, 'reader.mjs')
+  const bundle = join(directory, 'reader')
+  await promisify(execFile)(process.execPath, [fileURLToPath(new URL('../scripts/build-quick-read.mjs', import.meta.url)), bundle])
+  const caseReaderModule = join(bundle, 'case-adapter.mjs')
   const caseReceiptFile = join(directory, 'receipt.json')
   const observedAt = '2026-04-08T12:30:00.000Z'
   const evidence = [{ evidenceId: 'recorded-health', source: 'cloudwatch', observedAt, summary: 'Recorded health probe' }]
-  await writeFile(caseReceiptFile, JSON.stringify({
+  const writeReceipt = (evidence, independentlyVerified = true) => writeFile(caseReceiptFile, JSON.stringify({
     ownerSubject: owner, caseKey: request.caseKey, input,
-    result: { caseKey: request.caseKey, source: 'retained_live_bma', observedAt, view: { ...blockedView, evidence } },
+    proof: { independentlyVerified, observedAt, view: { ...blockedView, evidence } },
   }), { mode: 0o600 })
-  await writeFile(caseReaderModule, 'export const createSupervisorCaseReader = load => async (_owner, key) => (await load(key))?.result')
+  await writeReceipt(evidence)
   const config = { quickReadOnly: true, transportVerified: false, oauth: binding, caseReaderModule, caseReceiptFile }
   await writeConfiguration(config)
   const fixedAgentId = process.env.RUNOPS_QUICK_FIXED_AGENT_ID
@@ -317,27 +321,36 @@ test('Quick read-only catalog and target enforce the same owner, case and tool',
   assert.deepEqual(audit.at(-1), { event: 'quick_read_discovery', httpStatus: 200, toolCount: 1, exactReadTool: true })
 
   const initialized = incoming({ jsonrpc: '2.0', method: 'notifications/initialized' })
-  initialized.mcp.gatewayResponse = { statusCode: 202, body: null, headers: {} }
-  assert.deepEqual((await intercept(initialized)).mcp, { transformedGatewayResponse: { statusCode: 202, body: null } })
-  assert.deepEqual(audit.at(-1), { event: 'quick_read_handshake_response', method: 'notifications/initialized',
-    httpStatus: 202, protocolVersion: 'unreported', mcpError: false })
+  for (const body of [{}, { body: null }]) {
+    initialized.mcp.gatewayResponse = { statusCode: 202, headers: {}, ...body }
+    assert.deepEqual((await intercept(initialized)).mcp, { transformedGatewayResponse: { statusCode: 202 } })
+    assert.deepEqual(audit.at(-1), { event: 'quick_read_handshake_response', method: 'notifications/initialized',
+      httpStatus: 202, protocolVersion: 'unreported', mcpError: false })
+  }
 
   const proofHeaders = (await intercept(incoming(tool(args)))).mcp.transformedGatewayRequest.headers
   assert.ok(proofHeaders[quickProofHeader])
   assert.deepEqual(Object.keys(proofHeaders), [quickProofHeader])
-  const context = (headers, name = quickReadGatewayTool, encoded = false) => ({ clientContext: { custom: {
+  const gatewayId = 'fixture-gateway'
+  const context = (headers, name = quickReadGatewayTool, encoded = false, gateway = { bedrockAgentCoreGatewayId: gatewayId }) => ({ clientContext: { custom: {
     bedrockAgentCoreMessageVersion: '1.0', bedrockAgentCoreToolName: name,
-    bedrockAgentCorePropagatedHeaders: encoded ? JSON.stringify(headers) : headers,
+    bedrockAgentCorePropagatedHeaders: encoded ? JSON.stringify(headers) : headers, ...gateway,
   } } })
   const claims = new Set()
-  const targetScope = { subject: owner, investigationId: input.investigationId, gatewayResource: audience }
+  const targetScope = { subject: owner, investigationId: input.investigationId, gatewayResource: audience, gatewayId }
   const target = createQuickReadTarget(targetScope, signing.publicKey,
     async receipt => claims.has(receipt) ? false : Boolean(claims.add(receipt)), logged)
+  assert.throws(() => createQuickReadTarget({ ...targetScope, gatewayId: '' }, signing.publicKey, async () => true, logged), /Gateway ID/)
   const unavailable = { error: 'The investigation is unavailable.' }
   assert.deepEqual(await target(args, {}), unavailable)
   assert.deepEqual(await target(args, context({ [quickProofHeader]: 'caller-proof' })), unavailable)
   assert.deepEqual(await target({ investigationId: 'unassigned' }, context(proofHeaders)), unavailable)
   assert.deepEqual(await target(args, context(proofHeaders, 'runops-read___runops_start_investigation')), unavailable)
+  for (const gateway of [{}, { bedrockAgentCoreGatewayId: 'different-gateway' }]) {
+    assert.deepEqual(await target(args, context(proofHeaders, quickReadGatewayTool, false, gateway)), unavailable)
+    assert.equal(audit.at(-1).reason, 'invoking_gateway')
+  }
+  assert.equal(claims.size, 0, 'missing or wrong invocation Gateway must leave a valid signed proof unused')
   const read = await target(args, context(proofHeaders))
   assert.deepEqual(read.evidence, evidence)
   assert.equal(read.observedAt, observedAt)
@@ -370,6 +383,20 @@ test('Quick read-only catalog and target enforce the same owner, case and tool',
   assert.equal(crossGatewayClaimed, false)
   assert.deepEqual((await target(args, context(boundProof))).evidence, evidence)
   assert.doesNotMatch(JSON.stringify(audit), new RegExp(owner + '|staged-investigation|Bearer'))
+
+  await writeReceipt([])
+  const nextProof = async () => (await intercept(incoming(tool(args)))).mcp.transformedGatewayRequest.headers
+  const blocked = await target(args, context(await nextProof()))
+  assert.equal(blocked.status, 'blocked')
+  assert.equal(blocked.source, 'retained_live_bma')
+  assert.equal(blocked.observedAt, observedAt)
+  assert.deepEqual(blocked.evidence, [])
+  assert.equal(blocked.recommendation.disposition, 'ask_for_evidence')
+  assert.equal(blocked.recommendation.explanationOrigin, 'runops_normalized')
+  assert.equal(blocked.readReceipt, audit.at(-1).receipt)
+  assert.equal(audit.at(-1).evidenceCount, 0)
+  await writeReceipt([], false)
+  assert.deepEqual(await target(args, context(await nextProof())), unavailable)
 
   await writeConfiguration({ ...config, quickReadOnly: false, oauth: { ...binding, scope } })
   const standardToken = await new SignJWT({ client_id: clientId, scope, token_use: 'access' })
