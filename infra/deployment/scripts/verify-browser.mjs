@@ -5,6 +5,7 @@ import { extname, join } from 'node:path';
 import { chromium, devices } from 'playwright';
 
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; object-src 'none'; form-action 'none'; frame-ancestors 'none'";
+const OPAQUE_CSP = CSP + "; sandbox allow-scripts allow-downloads; worker-src 'none'";
 const documentPaths = new Map([
   ['/', 'index.html'],
   ['/index.html', 'index.html'],
@@ -26,7 +27,7 @@ const types = {
   '.woff2': 'font/woff2',
 };
 
-async function serve(directory) {
+async function serve(directory, opaque) {
   const server = createServer(async (request, response) => {
     const { pathname } = new URL(request.url, 'http://localhost');
     const file = documentPaths.get(pathname) ?? (assetPath.test(pathname) ? pathname.slice(1) : undefined);
@@ -38,7 +39,8 @@ async function serve(directory) {
       const content = await readFile(join(directory, file));
       response.writeHead(200, {
         'Content-Type': types[extname(file)] ?? 'application/octet-stream',
-        'Content-Security-Policy': CSP,
+        'Content-Security-Policy': opaque ? OPAQUE_CSP : CSP,
+        ...(opaque && assetPath.test(pathname) ? { 'Access-Control-Allow-Origin': '*' } : {}),
         'X-Content-Type-Options': 'nosniff',
       }).end(content);
     } catch (error) {
@@ -53,11 +55,13 @@ async function serve(directory) {
   return server;
 }
 
-async function verify(browser, base, name, options, screenshots) {
-  const context = await browser.newContext({ ...options, serviceWorkers: 'block' });
+async function verify(browser, base, name, options, screenshots, opaque) {
+  const context = await browser.newContext(options);
   const blocked = new Set();
   const errors = new Set();
   const seen = new Set();
+  // Playwright's blocking init script reads navigator.serviceWorker, which throws in opaque documents.
+  context.on('serviceworker', () => errors.add('unexpected service worker registration'));
   try {
     await context.route('**/*', async (route) => {
       const request = route.request();
@@ -92,6 +96,7 @@ async function verify(browser, base, name, options, screenshots) {
     };
     const ready = await page.goto(base.href);
     assert.equal(ready.status(), 200, 'root document HTTP status');
+    if (opaque) assert.equal(await page.evaluate(() => self.origin), 'null', 'sandboxed document origin');
     assert.ok(await page.getByRole('heading', { level: 1 }).first().isVisible(), 'missing application heading');
     await verifyLayout('overview');
     const incidentLink = locate('incident-link');
@@ -130,9 +135,11 @@ async function verify(browser, base, name, options, screenshots) {
 }
 
 const [mode, value, screenshots] = process.argv.slice(2);
-assert.ok(['local', 'public'].includes(mode) && value && screenshots, 'usage: verify-browser.mjs local|public SITE SCREENSHOTS');
+assert.ok(['local', 'local-opaque', 'public'].includes(mode) && value && screenshots,
+  'usage: verify-browser.mjs local|local-opaque|public SITE SCREENSHOTS');
 await mkdir(screenshots, { recursive: true });
-const server = mode === 'local' ? await serve(value) : undefined;
+const opaque = mode === 'local-opaque';
+const server = mode === 'public' ? undefined : await serve(value, opaque);
 const base = new URL(server ? `http://127.0.0.1:${server.address().port}/` : value);
 const programs = [
   ['desktop', { viewport: { width: 1440, height: 900 } }],
@@ -142,7 +149,7 @@ let browser;
 try {
   browser = await chromium.launch(process.env.SHOWCASE_CHROME_PATH ? { executablePath: process.env.SHOWCASE_CHROME_PATH } : {});
   for (const [name, options] of programs) {
-    await verify(browser, base, name, options, screenshots);
+    await verify(browser, base, name, options, screenshots, opaque);
   }
 } finally {
   await browser?.close();
