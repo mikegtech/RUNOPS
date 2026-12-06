@@ -6,6 +6,7 @@ import { contextLabel, threadKey, type ContextFocus, type HelpContext, type Obse
 import type { IntegrationId } from './help/catalog'
 import type { Qualification } from './help/qualification'
 import { destinationName, destinations, primaryDestinations, routePath, type ProductLocation, type ProductMode, type Theme } from './routes'
+import { readProductTheme, saveProductTheme } from './theme'
 
 export interface AssistantContentProps {
   context: HelpContext
@@ -108,9 +109,7 @@ export function ProductShell(props: ShellProps) {
 
   useEffect(() => {
     if (props.theme) return
-    try {
-      if (localStorage.getItem('runops.product.theme') === 'dark') setLocalTheme('dark')
-    } catch { /* Preferences are optional. */ }
+    setLocalTheme(readProductTheme())
   }, [props.theme])
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -125,7 +124,7 @@ export function ProductShell(props: ShellProps) {
     if (props.onTheme) props.onTheme(next)
     else {
       setLocalTheme(next)
-      try { localStorage.setItem('runops.product.theme', next) } catch { /* Use this session's preference. */ }
+      saveProductTheme(next)
     }
   }
 
