@@ -8,6 +8,7 @@ import { loadManagedRuntime, type ManagedModules } from './managed-runtime.serve
 import { privateJson } from './private-json.server.ts'
 
 export const approvedQuestion = 'What does the current evidence indicate for the RUNOPS demonstration workload?'
+const retainedReadQuestion = 'Use the RUNOPS Investigations connector to read the investigation referenced below exactly once. Return the status, source, original observation time, evidence references and their observation times, and readReceipt. If the read fails, report the error and stop.'
 const refPattern = /^[a-zA-Z0-9_-]{1,80}$/
 const caseStatuses = ['accepted', 'collecting', 'recommendation_ready', 'blocked', 'closed']
 const evidenceSources = ['registry', 'cloudwatch', 'knowledge']
@@ -34,6 +35,7 @@ interface WorkspaceConfig {
   caseReaderModule?: string
   caseReceiptFile?: string
   transportVerified: boolean
+  quickReadOnly: boolean
   fleetFile?: string
   managed?: ManagedModules
 }
@@ -71,13 +73,14 @@ function exactHttps(value: unknown): value is string {
 
 const subjectPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 
-function oauthBinding(value: unknown): QuickBinding | undefined {
+function oauthBinding(value: unknown, quickReadOnly: boolean): QuickBinding | undefined {
   const item = record(value)
   if (!item) return
   const { issuer, clientId, audience, scope, subject, redirectUri } = item
   if (!exactHttps(issuer) || !/^https:\/\/(?:issuer-)?cognito-idp\.us-east-1\.amazonaws\.com\/us-east-1_[A-Za-z0-9]+$/.test(issuer)
     || !reference(clientId) || !exactHttps(audience) || !exactHttps(redirectUri)
-    || typeof scope !== 'string' || !/^[A-Za-z0-9:/._-]{1,250}\/read$/.test(scope)
+    || typeof scope !== 'string' || (!/^[A-Za-z0-9:/._-]{1,250}\/read$/.test(scope)
+      && !(quickReadOnly && scope === 'runops-investigations/invoke'))
     || typeof subject !== 'string' || !subjectPattern.test(subject)) return
   return { issuer, clientId, audience, scope, subject, redirectUri }
 }
@@ -96,7 +99,8 @@ export async function loadWorkspace(): Promise<WorkspaceConfig | undefined> {
 
     const directory = await lstat(config.ledgerDirectory)
     if (!directory.isDirectory() || (directory.mode & 0o777) !== 0o700 || directory.uid !== process.getuid?.()) return
-    const oauth = oauthBinding(config.oauth)
+    const quickReadOnly = config.quickReadOnly === true
+    const oauth = oauthBinding(config.oauth, quickReadOnly)
     const managed = record(config.managed)
     const ownerSubject = typeof config.ownerSubject === 'string' && subjectPattern.test(config.ownerSubject)
       ? config.ownerSubject : undefined
@@ -120,6 +124,7 @@ export async function loadWorkspace(): Promise<WorkspaceConfig | undefined> {
       caseReaderModule: privatePath(config.caseReaderModule) ? config.caseReaderModule : undefined,
       caseReceiptFile: privatePath(config.caseReceiptFile) ? config.caseReceiptFile : undefined,
       transportVerified: config.transportVerified === true,
+      quickReadOnly,
       fleetFile: privatePath(config.fleetFile) ? config.fleetFile : undefined,
       managed: managed && privatePath(managed.supervisor) && privatePath(managed.supervisorConfig) && privatePath(managed.context)
         ? { supervisor: managed.supervisor, supervisorConfig: managed.supervisorConfig, context: managed.context }
@@ -231,13 +236,13 @@ async function readFleet(config: WorkspaceConfig): Promise<FleetReceipt[]> {
   }
 }
 
-function canReadManaged(config: WorkspaceConfig, ownerSubject: string | undefined): ownerSubject is string {
-  return Boolean(ownerSubject && config.transportVerified && ownerSubject === config.ownerSubject
+function ownsQuickCase(config: WorkspaceConfig, ownerSubject: string | undefined): ownerSubject is string {
+  return Boolean(ownerSubject && ownerSubject === config.ownerSubject
     && ownerSubject === config.oauth?.subject && !config.localReadOnlyPreview)
 }
 
 async function managedBroker(config: WorkspaceConfig, ownerSubject: string | undefined, intendStart: boolean) {
-  if (!canReadManaged(config, ownerSubject)) return
+  if (!config.transportVerified || !ownsQuickCase(config, ownerSubject) || (intendStart && config.quickReadOnly)) return
   const { managed, startUntil, ownerQuickUserArn, boundCase, ledgerDirectory, caseKey } = config
   const runtime = intendStart && managed && Date.now() < startUntil ? await loadManagedRuntime(managed) : undefined
   return createManagedInvestigationBroker({
@@ -272,17 +277,31 @@ export async function operatorWorkspace(ownerQuickUserArn: string, requestOrigin
   const [fleet, progress, retained] = await Promise.all([
     readFleet(config), broker?.read().catch((): ManagedProgress => ({ execution: 'uncertain' })), readCase(config),
   ])
+  let question: string | undefined
+  if (config.quickReadOnly) {
+    if (process.env.RUNOPS_QUICK_FIXED_AGENT_ID && ownsQuickCase(config, config.ownerSubject)
+      && retained?.source === 'retained_live_bma') question = retainedReadQuestion
+  } else if (await broker?.ready().catch(() => false)) {
+    question = approvedQuestion
+  }
   return {
     fleet,
     localReadOnlyPreview: config.localReadOnlyPreview ? true : undefined,
     investigation: progress ? managedProjection(progress, config.boundCase) : retained,
     retainedInvestigation: progress && retained?.source === 'retained_live_bma' ? retained : undefined,
-    stagedPrompt: await broker?.ready().catch(() => false)
-      ? { investigationId: config.boundCase.investigationId, question: approvedQuestion } : undefined,
+    stagedPrompt: question ? { investigationId: config.boundCase.investigationId, question } : undefined,
   }
 }
 
 export async function readBoundInvestigation(config: WorkspaceConfig, authenticatedOwnerSubject: string) {
+  // The historical read uses the verified per-call identity. The transport flag
+  // continues to gate the managed broker and cannot enable starts in this mode.
+  if (config.quickReadOnly) {
+    if (!ownsQuickCase(config, authenticatedOwnerSubject)) return
+    const retained = await readCase(config)
+    if (retained?.source === 'retained_live_bma') return retained
+    return
+  }
   const broker = await managedBroker(config, authenticatedOwnerSubject, false)
   return managedProjection(await broker?.read(), config.boundCase)
 }
