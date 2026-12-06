@@ -16,7 +16,16 @@ The existing distribution rewrites origin `403` responses to a public `404` docu
 
 The proposed web origin is a Lambda function URL with `AWS_IAM` authentication and CloudFront Origin Access Control. Its resource policy must restrict invocation to the exact distribution. For this origin type, workspace POST requests must include the SHA-256 digest of the exact body in `x-amz-content-sha256`. Carry the digest through the private behavior and reject unsupported methods in the app. Verify the digest path for login, sign-out, and broker requests before selecting this origin. [CloudFront Lambda origin access](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-lambda.html)
 
-Use OAuth authorization code, S256 PKCE, state, and nonce with the dedicated Cognito client. Verify the token's signature, issuer, audience, type, expiry, nonce, and configured OIDC provider before resolving the immutable `(issuer, subject)` to an explicit operator and case grant. Keep opaque session cookies host-only, Secure, HttpOnly, SameSite=Lax, and scoped to `/workspace/`. Store sessions and pending OAuth transactions in a scoped durable store when hosting can restart or spread requests across instances. Consume each OAuth transaction once and enforce server-side expiry and revocation. Require the exact origin and CSRF protection on private state-changing requests.
+Use OAuth authorization code, S256 PKCE, state, and nonce with the dedicated Cognito client. Verify the token's signature, issuer, audience, type, expiry, nonce, and configured OIDC provider before resolving the immutable `(issuer, subject)` to an explicit operator and case grant.
+
+The hosted workspace sets two opaque cookies over HTTPS. Both use `Secure`, `HttpOnly`, `Path=/`, and omit `Domain`. Browsers that enforce the `__Host-` prefix reject a cookie scoped to `Path=/workspace/`. Configure CloudFront to forward these cookies only to the private origin. [Cookie prefix requirements](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie#cookie_prefixes)
+
+| Cookie | Cross-site policy | Purpose and lifetime |
+| --- | --- | --- |
+| `__Host-runops_login` | `SameSite=Lax` | Identifies the five-minute login transaction. The browser sends it on Cognito's top-level GET to `/workspace/auth/callback`. RUNOPS clears it on successful sign-in completion. |
+| `__Host-runops_workspace` | `SameSite=Strict` | Identifies the server-side operator session created on sign-in completion. Sign-out revokes the session and expires the cookie. |
+
+Store sessions and pending OAuth transactions in a scoped durable store when hosting can restart or spread requests across instances. Consume each OAuth transaction once and enforce server-side expiry and revocation. Require the exact origin and CSRF protection on private state-changing requests. [Hosted sign-in implementation](https://github.com/mikegtech/RUNOPS/pull/21)
 
 ## Public document isolation
 
@@ -26,7 +35,9 @@ Evaluate an edge-owned Content Security Policy `sandbox allow-scripts` on every 
 
 Keep the private behavior off until browser testing proves both the public walkthrough and the isolation. If the sandbox cannot meet both tests, return the edge containment choice to the owner before attaching the private origin. The private CSP uses exact Quick frame and SDK origins approved for the embed, and blocks framing of the workspace itself.
 
-A local Chromium test used the built public showcase with the candidate sandbox and anonymous CORS on static assets. It opened the desktop assistant and the mobile incident page. An opaque public document could not read the signed-in workspace fixture, perform a private write, or register a service worker. The sandbox also prevents origin storage, so public preferences and simulated records need an owner decision about persistence before production acceptance. The live CloudFront behavior still needs qualification.
+A local Chromium test used the built public showcase with the candidate sandbox and anonymous CORS on static assets. It opened the desktop assistant and the mobile incident page. An opaque public document could not read the signed-in workspace fixture, perform a private write, or register a service worker. The sandbox also prevents access to same-origin browser storage.
+
+**Public demo persistence.** The owner selected persistence across reloads for the synthetic demo user's preferences and simulated records. PR #24 at `9bea247` keeps them in page memory and resets them on reload. Before shared edge cutover, qualify a public build that preserves this demo state while maintaining the public document isolation above. Workforce sessions, Quick credentials, and private case data stay out of demo storage. [Demo reload test in PR #24](https://github.com/mikegtech/RUNOPS/blob/9bea24781b76d3c14dfbd2d7bd5292016a583487/apps/web/showcase/demo-persona-browser.mjs#L89)
 
 ## Deployment and runtime identities
 
@@ -45,7 +56,7 @@ The provisioning identity owns reviewed changes to the stack, edge settings, res
 ## Hosted acceptance
 
 1. Review the change set, exact trust and resource scope, private release workflow, cost envelope, and telemetry retention with the owner. Check for public stack replacements before applying any shared edge changes.
-2. Load the public artifact on desktop and mobile. Show that a public document can run the showcase and cannot read a signed-in workspace response, perform a private write, register a worker covering `/workspace/`, or serve an executable asset through the private route. Verify CSP, CORS, routing, direct-origin denial, and no-store headers on the deployed host.
+2. On desktop and mobile, change a demo preference, run a simulated investigation, and reload the public page. Verify the preference and simulated result survive under the candidate edge policy. With a signed-in private workspace in the same browser, verify the public document cannot read a private response, perform a private write, register a worker covering `/workspace/`, or serve an executable asset through the private route. Verify CSP, CORS, routing, direct-origin denial, and no-store headers on the deployed host.
 3. Complete the hosted Cognito callback through Keycloak. Verify the assigned user gets the expected investigation and Quick agent. Verify an alternate approved workforce user and an unmapped subject cannot read that case or mint the assigned operator's embed. Confirm sign-out and expired sessions deny access.
 4. Submit a synthetic question in the hosted Quick drawer. Match the visible reply to a fresh authorized read and capture the application, Quick, and MCP correlation with the approved telemetry fields. Preserve the denial evidence, instrumentation timestamps, and live identifiers in the private ledger.
 5. Exercise rollback to a prior private release. Confirm public routes remain usable and private permissions continue to enforce the same scope.
