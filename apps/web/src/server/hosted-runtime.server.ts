@@ -1,5 +1,6 @@
 import { ConditionalCheckFailedException, DeleteItemCommand, DynamoDBClient, GetItemCommand, PutItemCommand } from '@aws-sdk/client-dynamodb'
 import { createHostedLogin } from './hosted-auth.server.ts'
+import type { SessionLease } from './showcase-case.server.ts'
 import type { HostedState } from './hosted-state.server.ts'
 
 export function dynamoHostedState(client: DynamoDBClient, table: string): HostedState {
@@ -25,10 +26,15 @@ export function dynamoHostedState(client: DynamoDBClient, table: string): Hosted
         throw error
       }
     },
-    async remove(key, revision) {
+    async remove(key, revision, activeAt) {
       try {
         await client.send(new DeleteItemCommand({ TableName: table, Key: { stateKey: { S: key } },
-          ...(revision === undefined ? {} : { ConditionExpression: 'revision = :old', ExpressionAttributeValues: { ':old': { S: revision } } }),
+          ...(revision === undefined ? {} : {
+            ConditionExpression: activeAt === undefined ? 'revision = :old' : 'revision = :old AND expiresAt > :now',
+            ExpressionAttributeValues: { ':old': { S: revision },
+              ...(activeAt === undefined ? {} : { ':now': { N: String(Math.floor(activeAt / 1000)) } }),
+            },
+          }),
         }))
         return true
       } catch (error) {
@@ -37,6 +43,13 @@ export function dynamoHostedState(client: DynamoDBClient, table: string): Hosted
       }
     },
   }
+}
+
+export async function currentSessionLease(client: Pick<DynamoDBClient, 'send'>, table: string, lease: SessionLease) {
+  if (!/^session#[a-f0-9]{64}$/.test(lease.key) || lease.expiresAt <= Date.now()) return false
+  const { Item } = await client.send(new GetItemCommand({ TableName: table, Key: { stateKey: { S: lease.key } },
+    ProjectionExpression: 'revision, expiresAt', ConsistentRead: true }), { abortSignal: AbortSignal.timeout(5000) })
+  return Item?.revision?.S === lease.revision && Number(Item.expiresAt?.N) * 1000 > Date.now()
 }
 
 let runtime: { table: string; region: string; client: DynamoDBClient; store: HostedState; login: ReturnType<typeof createHostedLogin> } | undefined
