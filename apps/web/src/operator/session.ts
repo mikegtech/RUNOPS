@@ -1,11 +1,29 @@
+export const operatorBase = import.meta.env.BASE_URL
+export const operatorPath = (path = '') => operatorBase + path.replace(/^\//, '')
+
 export async function experienceRequest<T>(input?: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
-  const response = await fetch('/api/experience', input ? {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input), signal,
-  } : { signal })
+  const body = input ? JSON.stringify(input) : undefined
+  const headers = new Headers()
+  if (body !== undefined) {
+    headers.set('Content-Type', 'application/json')
+    if (operatorBase === '/workspace/') {
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body))
+      headers.set('x-amz-content-sha256', Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join(''))
+    }
+  }
+  const response = await fetch(operatorPath('api/experience'), { method: body === undefined ? 'GET' : 'POST', headers, body, signal })
   const result = await response.json()
   if (!response.ok) throw new Error(result.error || 'RUNOPS is unavailable.')
   return result
 }
+
+export async function beginHostedSignIn(returnPath: string) {
+  if (!navigator.locks) throw new Error('This browser cannot synchronize operator sign-in.')
+  const { authorizationUrl } = await experienceRequest<{ authorizationUrl: string }>(
+    { action: 'begin-hosted-sign-in', returnPath }, AbortSignal.timeout(10_000))
+  window.location.assign(authorizationUrl)
+}
+
 // Sibling tabs receive only an invalidation signal. The server still decides the active session.
 export const operatorSessionSignal = 'runops.operator-session-invalidation'
 

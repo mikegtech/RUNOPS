@@ -10,14 +10,22 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as OperatorRouteImport } from './routes/_operator'
+import { Route as SignedOutRouteImport } from './routes/signed-out'
 import { Route as OperatorIndexRouteImport } from './routes/_operator.index'
 import { Route as OperatorSectionRouteImport } from './routes/_operator.$section'
 import { Route as ApiExperienceRouteImport } from './routes/api.experience'
+import { Route as AuthCallbackRouteImport } from './routes/auth.callback'
+import { Route as AuthCompleteRouteImport } from './routes/auth.complete'
 import { Route as OperatorSectionRecordRouteImport } from './routes/_operator.$section.$record'
 import { Route as ApiQuickMcpRouteImport } from './routes/api.quick.mcp'
 
 const OperatorRoute = OperatorRouteImport.update({
   id: '/_operator',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SignedOutRoute = SignedOutRouteImport.update({
+  id: '/signed-out',
+  path: '/signed-out',
   getParentRoute: () => rootRouteImport,
 } as any)
 const OperatorIndexRoute = OperatorIndexRouteImport.update({
@@ -35,6 +43,16 @@ const ApiExperienceRoute = ApiExperienceRouteImport.update({
   path: '/api/experience',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AuthCallbackRoute = AuthCallbackRouteImport.update({
+  id: '/auth/callback',
+  path: '/auth/callback',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AuthCompleteRoute = AuthCompleteRouteImport.update({
+  id: '/auth/complete',
+  path: '/auth/complete',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const OperatorSectionRecordRoute = OperatorSectionRecordRouteImport.update({
   id: '/$record',
   path: '/$record',
@@ -48,14 +66,20 @@ const ApiQuickMcpRoute = ApiQuickMcpRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof OperatorIndexRoute
+  '/signed-out': typeof SignedOutRoute
   '/$section': typeof OperatorSectionRouteWithChildren
   '/api/experience': typeof ApiExperienceRoute
+  '/auth/callback': typeof AuthCallbackRoute
+  '/auth/complete': typeof AuthCompleteRoute
   '/$section/$record': typeof OperatorSectionRecordRoute
   '/api/quick/mcp': typeof ApiQuickMcpRoute
 }
 export interface FileRoutesByTo {
+  '/signed-out': typeof SignedOutRoute
   '/$section': typeof OperatorSectionRouteWithChildren
   '/api/experience': typeof ApiExperienceRoute
+  '/auth/callback': typeof AuthCallbackRoute
+  '/auth/complete': typeof AuthCompleteRoute
   '/': typeof OperatorIndexRoute
   '/$section/$record': typeof OperatorSectionRecordRoute
   '/api/quick/mcp': typeof ApiQuickMcpRoute
@@ -63,8 +87,11 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_operator': typeof OperatorRouteWithChildren
+  '/signed-out': typeof SignedOutRoute
   '/_operator/$section': typeof OperatorSectionRouteWithChildren
   '/api/experience': typeof ApiExperienceRoute
+  '/auth/callback': typeof AuthCallbackRoute
+  '/auth/complete': typeof AuthCompleteRoute
   '/_operator/': typeof OperatorIndexRoute
   '/_operator/$section/$record': typeof OperatorSectionRecordRoute
   '/api/quick/mcp': typeof ApiQuickMcpRoute
@@ -73,22 +100,31 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/signed-out'
     | '/$section'
     | '/api/experience'
+    | '/auth/callback'
+    | '/auth/complete'
     | '/$section/$record'
     | '/api/quick/mcp'
   fileRoutesByTo: FileRoutesByTo
   to:
+    | '/signed-out'
     | '/$section'
     | '/api/experience'
+    | '/auth/callback'
+    | '/auth/complete'
     | '/'
     | '/$section/$record'
     | '/api/quick/mcp'
   id:
     | '__root__'
     | '/_operator'
+    | '/signed-out'
     | '/_operator/$section'
     | '/api/experience'
+    | '/auth/callback'
+    | '/auth/complete'
     | '/_operator/'
     | '/_operator/$section/$record'
     | '/api/quick/mcp'
@@ -96,7 +132,10 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   OperatorRoute: typeof OperatorRouteWithChildren
+  SignedOutRoute: typeof SignedOutRoute
   ApiExperienceRoute: typeof ApiExperienceRoute
+  AuthCallbackRoute: typeof AuthCallbackRoute
+  AuthCompleteRoute: typeof AuthCompleteRoute
   ApiQuickMcpRoute: typeof ApiQuickMcpRoute
 }
 
@@ -107,6 +146,13 @@ declare module '@tanstack/react-router' {
       path: ''
       fullPath: '/'
       preLoaderRoute: typeof OperatorRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/signed-out': {
+      id: '/signed-out'
+      path: '/signed-out'
+      fullPath: '/signed-out'
+      preLoaderRoute: typeof SignedOutRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_operator/': {
@@ -128,6 +174,20 @@ declare module '@tanstack/react-router' {
       path: '/api/experience'
       fullPath: '/api/experience'
       preLoaderRoute: typeof ApiExperienceRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/auth/callback': {
+      id: '/auth/callback'
+      path: '/auth/callback'
+      fullPath: '/auth/callback'
+      preLoaderRoute: typeof AuthCallbackRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/auth/complete': {
+      id: '/auth/complete'
+      path: '/auth/complete'
+      fullPath: '/auth/complete'
+      preLoaderRoute: typeof AuthCompleteRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_operator/$section/$record': {
@@ -175,7 +235,10 @@ const OperatorRouteWithChildren = OperatorRoute._addFileChildren(
 
 const rootRouteChildren: RootRouteChildren = {
   OperatorRoute: OperatorRouteWithChildren,
+  SignedOutRoute: SignedOutRoute,
   ApiExperienceRoute: ApiExperienceRoute,
+  AuthCallbackRoute: AuthCallbackRoute,
+  AuthCompleteRoute: AuthCompleteRoute,
   ApiQuickMcpRoute: ApiQuickMcpRoute,
 }
 export const routeTree = rootRouteImport
