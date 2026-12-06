@@ -1,6 +1,6 @@
 # Public showcase deployment
 
-RUNOPS publishes an anonymous, read-only showcase at [runops.mikegtech.com](https://runops.mikegtech.com). The `showcase` AWS account and its GitHub deployment identity are dedicated to static hosting. All stack operations use the `showcase` profile in `us-east-1`. The authenticated operational workspace and its private receipts stay in a separate environment.
+RUNOPS publishes an anonymous, read-only showcase at [runops.mikegtech.com](https://runops.mikegtech.com). The public GitHub deployment identity in `showcase` is restricted to static hosting. Public stack operations use the `showcase` profile in `us-east-1`. The authenticated workspace has its own stack and release identity in the same account. The shared hostname requires the [private workspace browser boundary](private-workspace.md#public-document-isolation) before private routes can serve operator traffic.
 
 ## Hosting and DNS
 
@@ -58,4 +58,5 @@ To restore an earlier release, select **Run workflow** on main, choose `rollback
 ## Related
 
 - [RUNOPS shared integration contract](../integration-contract.md)
+- [Private workspace hosting and role boundary](private-workspace.md)
 - [Future workspace and Release Agent](future-workspace.md)
