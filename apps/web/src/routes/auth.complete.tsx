@@ -15,8 +15,8 @@ function CompleteSignIn() {
     started.current = true
     const failed = () => window.location.replace(operatorPath('signed-out?reason=sign-in'))
     if (!navigator.locks) { failed(); return }
-    updateOperatorSession<SessionView>({ action: 'finish-hosted-sign-in' }).then(result => {
-      if (result.signedIn) window.location.replace(operatorPath())
+    updateOperatorSession<SessionView & { returnPath?: string }>({ action: 'finish-hosted-sign-in' }).then(result => {
+      if (result.signedIn) window.location.replace(result.returnPath ?? operatorPath())
       else failed()
     }).catch(failed)
   }, [])

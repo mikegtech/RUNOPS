@@ -10,7 +10,7 @@ import { destinationName, isDestination, routePath, type ProductLocation } from 
 import { ProductShell } from '../product/shell'
 import { quickContentObservation, type Qualification } from '../product/help/qualification'
 import { QuickAssistant } from './quick-assistant'
-import { experienceRequest, operatorBase, operatorPath, operatorSessionSignal, updateOperatorSession } from './session'
+import { beginHostedSignIn, experienceRequest, notifyOperatorSessionChange, operatorBase, operatorPath, operatorSessionSignal, updateOperatorSession } from './session'
 import { OperatorPages } from './pages'
 
 function pathLocation(path: string): ProductLocation | undefined {
@@ -45,6 +45,7 @@ export function OperatorApp() {
   const [session, setSession] = useState<SessionView>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [retryLogout, setRetryLogout] = useState(false)
   const [loopback, setLoopback] = useState(false)
   const [quickReady, setQuickReady] = useState<string>()
   const [authEpoch, setAuthEpoch] = useState(0)
@@ -148,7 +149,11 @@ export function OperatorApp() {
       else setAuthEpoch(previous => previous + 1)
     } catch {
       if (captured === revision.current) {
-        if (operatorBase === '/workspace/') invalidateSession()
+        if (operatorBase === '/workspace/') {
+          invalidateSession()
+          notifyOperatorSessionChange()
+          setRetryLogout(true)
+        }
         else if (session) adoptSession(session)
         setError('Could not sign out.')
       }
@@ -158,14 +163,12 @@ export function OperatorApp() {
   }
 
   async function hostedSignIn() {
-    if (!navigator.locks) { setError('This browser cannot synchronize operator sign-in.'); return }
     setBusy(true)
     setError('')
     try {
-      const { authorizationUrl } = await experienceRequest<{ authorizationUrl: string }>({ action: 'begin-hosted-sign-in' }, AbortSignal.timeout(10_000))
-      window.location.assign(authorizationUrl)
-    } catch {
-      setError('Operator sign-in was unavailable.')
+      await beginHostedSignIn(window.location.pathname)
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Operator sign-in was unavailable.')
       setBusy(false)
     }
   }
@@ -184,6 +187,7 @@ export function OperatorApp() {
   }
   const shell = <ProductShell key={learningScope ?? 'signed-out'} mode="operator" qualifications={qualifications}
     location={location ?? { section: 'overview' }} recordName={recordName} environment={scope}
+    name={session?.signedIn ? session.displayName : undefined}
     screenContext={operatorScreenContext(location, workspace)}
     projectionKey={JSON.stringify(workspace ? [workspace.investigation, workspace.retainedInvestigation] : null)}
     navigate={target => { void navigate({ to: routePath(target) }) }} url={target => operatorPath(routePath(target))}
@@ -191,11 +195,12 @@ export function OperatorApp() {
     assistant={props => <QuickAssistant {...props} workspace={workspace} available={Boolean(live)} busy={busy} onReady={onReady}
       learningScope={learningScope} isScopeCurrent={isScopeCurrent} invalidateSession={invalidateSession} />}>
     {error && <p role="alert" className="operator-alert">{error}</p>}
+    {retryLogout && <Button disabled={busy} onClick={() => { void signOut() }}>Finish signing out</Button>}
     {!session?.signedIn ? <>
       <PageHeading title="Operator sign-in" description="Access the private RUNOPS workspace and its scoped evidence." />
       <Panel title="Operator workspace">
         {!session ? <p role="status">{error ? 'Operator access is unavailable.' : 'Checking operator session…'}</p>
-          : session.hostedSignIn ? <Button variant="primary" disabled={busy} onClick={() => { void hostedSignIn() }}>Sign in with your organization</Button>
+          : session.hostedSignIn ? <Button variant="primary" disabled={busy || retryLogout} onClick={() => { void hostedSignIn() }}>Sign in with your organization</Button>
             : loopback ? <form className="operator-access" onSubmit={event => { void signIn(false, event) }}>
             <label htmlFor="access-code">Access code</label><input id="access-code" name="code" type="password" autoComplete="current-password" required />
             <div className="actions"><Button variant="primary" type="submit" disabled={busy}>Sign in</Button>

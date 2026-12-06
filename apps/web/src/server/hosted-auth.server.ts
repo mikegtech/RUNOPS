@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { createRemoteJWKSet, customFetch, jwtVerify, type JWTPayload } from 'jose'
 import { stateKey, type HostedState } from './hosted-state.server.ts'
+import { isDestination, routePath } from '../product/routes.ts'
 
 export const hostedPrefix = '/workspace'
 const transactionCookie = '__Host-runops_login'
@@ -10,6 +11,7 @@ const opaqueValue = /^[A-Za-z0-9_-]{43}$/
 
 export interface HostedIdentity {
   owner: string
+  displayName?: string
   quickUserArn: string
   issuer: string
   subject: string
@@ -51,18 +53,21 @@ export function hostedConfig(env = process.env): HostedConfig | undefined {
       || !/^[a-z0-9]{1,128}$/.test(clientId) || !/^[A-Za-z0-9_\-]{1,32}$/.test(provider)) return
     if (upstreamOrigin && !/^https:\/\/[a-z0-9]+\.lambda-url\.[a-z0-9-]+\.on\.aws$/.test(upstreamOrigin)) return
 
-    const configured: unknown = JSON.parse(env.RUNOPS_HOSTED_OPERATORS ?? '[]')
-    if (!Array.isArray(configured) || !configured.length) return
+    const configured: unknown = JSON.parse(env.RUNOPS_HOSTED_OPERATORS ?? '')
+    if (!Array.isArray(configured)) return
     const operators = new Map<string, HostedIdentity>()
     const owners = new Set<string>()
     const users = new Set<string>()
     for (const entry of configured) {
       if (!entry || typeof entry !== 'object') return
-      const { iss, sub, operatorRef, quickUserArn } = entry
+      const { iss, sub, operatorRef, quickUserArn, displayName } = entry
       if (iss !== issuer || typeof sub !== 'string' || !/^[\w-]{1,128}$/.test(sub) || typeof operatorRef !== 'string'
         || !/^[\w-]{1,128}$/.test(operatorRef) || !quickUserInAccount(quickUserArn, env)
         || operators.has(sub) || owners.has(operatorRef) || users.has(quickUserArn)) return
-      operators.set(sub, { owner: operatorRef, quickUserArn, issuer, subject: sub })
+      if (displayName !== undefined && (typeof displayName !== 'string' || !displayName.trim()
+        || displayName.length > 128 || /[\p{Cc}\p{Cf}]/u.test(displayName))) return
+      operators.set(sub, { owner: operatorRef, quickUserArn, issuer, subject: sub,
+        ...(displayName === undefined ? {} : { displayName: displayName.trim() }) })
       owners.add(operatorRef)
       users.add(quickUserArn)
     }
@@ -109,7 +114,29 @@ function validProvider(identities: JWTPayload['identities'], provider: string) {
 
 type Transaction = {
   verifier: string; nonce: string; state: string; configKey: string
+  returnPath?: string
   phase: 'started' | 'verifying' | 'ready'; identity?: HostedIdentity; identityExpiresAt?: number
+}
+
+function workspacePath(value: unknown) {
+  const root = hostedPrefix + '/'
+  if (typeof value !== 'string' || value.length > 512 || !value.startsWith(root)) return root
+  const [section, record, ...rest] = value.slice(root.length).split('/')
+  if (!isDestination(section) || rest.length) return root
+  if (!record) return root + section
+  try {
+    const id = decodeURIComponent(record)
+    if (/[\/\\\p{Cc}]/u.test(id) || id === '.' || id === '..') return root
+    return hostedPrefix + routePath({ section, record: id })
+  } catch { return root }
+}
+
+export function authorizedReturnPath(requested: unknown, assignedInvestigationId?: string) {
+  const path = workspacePath(requested)
+  const investigations = hostedPrefix + '/investigations'
+  if (path.startsWith(investigations + '/') && (!assignedInvestigationId
+    || path !== investigations + '/' + encodeURIComponent(assignedInvestigationId))) return investigations
+  return path
 }
 
 export function createHostedLogin(store: HostedState, fetcher: typeof fetch = fetch, now = Date.now) {
@@ -121,12 +148,12 @@ export function createHostedLogin(store: HostedState, fetcher: typeof fetch = fe
     if (token) await store.remove(stateKey('login', token))
   }
 
-  async function start(request: Request, config: HostedConfig) {
+  async function start(request: Request, config: HostedConfig, requestedPath?: unknown) {
     if (!hostMatches(request, config, '/api/experience') || request.headers.get('origin') !== config.origin) return unavailable()
     await cancel(request)
     const token = opaque()
     const transaction: Transaction = { verifier: opaque(), nonce: opaque(), state: opaque(),
-      phase: 'started', configKey: configKey(config) }
+      phase: 'started', configKey: configKey(config), returnPath: workspacePath(requestedPath) }
     if (!await store.put(stateKey('login', token), { value: transaction, revision: opaque(), expiresAt: now() + ttl })) return unavailable()
     const authorize = new URL('/oauth2/authorize', config.domain)
     authorize.search = new URLSearchParams({ response_type: 'code', scope: 'openid', identity_provider: config.provider,
@@ -139,7 +166,8 @@ export function createHostedLogin(store: HostedState, fetcher: typeof fetch = fe
 
   async function callback(request: Request, config: HostedConfig) {
     if (!hostMatches(request, config, '/auth/callback')) return unavailable()
-    const reject = () => redirect(hostedPrefix + '/signed-out?reason=sign-in')
+    const reject = (returnPath?: string) => redirect(hostedPrefix + '/signed-out?reason=sign-in'
+      + (returnPath && returnPath !== hostedPrefix + '/' ? '#' + returnPath : ''))
     const token = transactionValue(request)
     if (!token) return reject()
     const key = stateKey('login', token)
@@ -151,7 +179,7 @@ export function createHostedLogin(store: HostedState, fetcher: typeof fetch = fe
     const code = params.get('code')
     if (!code || code.length > 4096 || params.has('error') || params.getAll('code').length !== 1) {
       await store.remove(key, record.revision)
-      return reject()
+      return reject(transaction.returnPath)
     }
     const claim = { ...record, revision: opaque(), value: { ...transaction, phase: 'verifying' as const } }
     if (!await store.put(key, claim, record.revision)) return reject()
@@ -166,15 +194,19 @@ export function createHostedLogin(store: HostedState, fetcher: typeof fetch = fe
         get: createRemoteJWKSet(new URL(config.issuer + '/.well-known/jwks.json'), { [customFetch]: fetcher, timeoutDuration: 5000 }) }
       const { payload } = await jwtVerify(result.id_token, keys.get, { issuer: config.issuer, audience: config.clientId,
         algorithms: ['RS256'], requiredClaims: ['sub', 'exp', 'iat', 'nonce'], maxTokenAge: '5 minutes', currentDate: new Date(now()) })
-      const identity = payload.sub ? config.operators.get(payload.sub) : undefined
-      if (!identity || payload.aud !== config.clientId || payload.token_use !== 'id' || payload.nonce !== transaction.nonce
+      if (typeof payload.sub !== 'string' || !payload.sub || payload.aud !== config.clientId || payload.token_use !== 'id' || payload.nonce !== transaction.nonce
         || !validProvider(payload.identities, config.provider) || !payload.exp || record.expiresAt <= now()) throw new Error('Identity rejected')
+      const identity = config.operators.get(payload.sub)
+      if (!identity) {
+        if (!await store.remove(key, claim.revision)) return reject()
+        return redirect(hostedPrefix + '/signed-out?reason=unassigned')
+      }
       const ready = { ...record, revision: opaque(), value: { ...transaction, phase: 'ready' as const, identity, identityExpiresAt: payload.exp * 1000 } }
       if (!await store.put(key, ready, claim.revision)) return reject()
       return redirect(hostedPrefix + '/auth/complete')
     } catch {
       await store.remove(key, claim.revision)
-      return reject()
+      return reject(transaction.returnPath)
     }
   }
 
@@ -190,7 +222,7 @@ export function createHostedLogin(store: HostedState, fetcher: typeof fetch = fe
     if (expiresAt <= now() || transaction.configKey !== configKey(config) || current?.owner !== transaction.identity.owner
       || current.quickUserArn !== transaction.identity.quickUserArn) return
     if (!await store.remove(key, record.revision)) return
-    return { identity: transaction.identity, expiresAt: transaction.identityExpiresAt }
+    return { identity: current, expiresAt: transaction.identityExpiresAt, returnPath: transaction.returnPath }
   }
 
   return { start, callback, finish, cancel }

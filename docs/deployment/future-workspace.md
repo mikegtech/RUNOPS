@@ -2,7 +2,7 @@
 
 ## Authenticated operational workspace
 
-Run the operational workspace on its own hostname, deployment identity and infrastructure. A managed option to evaluate is a TanStack Start server packaged for Lambda behind API Gateway and CloudFront. Keep the anonymous showcase's S3 distribution independent. Confirm application runtime compatibility, cost, region and workforce identity requirements before provisioning.
+The [private workspace deployment plan](private-workspace.md) records the approved `/workspace/` entry and the separate deployment and runtime identities. The plan includes the browser containment and hosted proof required for the shared hostname.
 
 Federate the workforce identity provider through Cognito or an approved OIDC broker. Authorize on the server for each investigation, evidence read, Quick registered-user session and control operation. Store investigation and approval records durably with conditional writes for approval consumption. Bind identity to the server-generated investigation ID and scope the Quick session, BMA agent and evidence roles independently. Keep signed Quick embed URLs and raw evidence in protected server-side flows. Scope cookies, CSP, CSRF defenses, authentication logs and retention for the operational hostname. Keep operator approval and execution behind the existing independent authorization contract. The local access-code mechanism is excluded from the internet deployment.
 
@@ -15,4 +15,5 @@ Grant repository metadata and contents read, pull request read, Actions read for
 ## Related
 
 - [Public showcase deployment](showcase.md)
+- [Private workspace hosting and role boundary](private-workspace.md)
 - [RUNOPS shared integration contract](../integration-contract.md)
