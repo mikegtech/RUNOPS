@@ -4,6 +4,7 @@ import styles from '../product/product.css?url'
 import { OperatorApp } from '../operator/app'
 
 export const Route = createRootRoute({
+  headers: () => ({ 'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer' }),
   head: () => ({
     meta: [
       { charSet: 'utf-8' },
