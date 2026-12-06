@@ -1,39 +1,79 @@
-import { createRemoteJWKSet, jwtVerify } from 'jose'
+import { createRemoteJWKSet, errors, jwtVerify } from 'jose'
 import { loadWorkspace, readBoundInvestigation, record, startBoundInvestigation, type QuickBinding } from './workspace.server.ts'
 
 const protocolVersion = '2025-03-26'
-const methods = {
-  runops_start_investigation: startBoundInvestigation,
-  runops_get_investigation: readBoundInvestigation,
-}
 const inputSchema = {
   type: 'object',
   properties: { investigationId: { type: 'string' } },
   required: ['investigationId'],
   additionalProperties: false,
 }
-const tools = [
-  { name: 'runops_start_investigation', description: 'Accept the staged RUNOPS investigation for a fresh managed run.', inputSchema },
-  { name: 'runops_get_investigation', description: 'Read evidence and status for the accepted RUNOPS investigation.', inputSchema },
-]
+export const quickReadTool = {
+  name: 'runops_get_investigation',
+  description: 'Read recorded status and evidence for the accepted RUNOPS investigation. Include the original observation time.',
+  inputSchema,
+} as const
+const quickRead = { tool: quickReadTool, run: readBoundInvestigation }
+const quickStart = {
+  tool: { name: 'runops_start_investigation', description: 'Accept the staged RUNOPS investigation for a fresh managed run.', inputSchema },
+  run: startBoundInvestigation,
+}
 const issuerKeys = new Map<string, ReturnType<typeof createRemoteJWKSet>>()
 
-async function authorize(request: Request, binding: QuickBinding) {
-  const bearer = request.headers.get('authorization')
+type BearerDenial = 'bearer_missing' | 'bearer_format' | 'audience_missing' | 'audience_mismatch' |
+  'issuer_mismatch' | 'subject_mismatch' | 'client_mismatch' | 'token_type' | 'scope_mismatch' |
+  'expired' | 'claims_invalid' | 'signing_key' | 'token_verification'
+
+function verificationDenial(error: unknown): BearerDenial {
+  if (error instanceof errors.JWTExpired) return 'expired'
+  if (error instanceof errors.JWTClaimValidationFailed) {
+    if (error.claim === 'aud') return error.reason === 'missing' ? 'audience_missing' : 'audience_mismatch'
+    if (error.claim === 'iss') return 'issuer_mismatch'
+    if (error.claim === 'sub') return 'subject_mismatch'
+    return 'claims_invalid'
+  }
+  if (error instanceof errors.JWKSTimeout || error instanceof errors.JWKSNoMatchingKey) return 'signing_key'
+  return 'token_verification'
+}
+
+export async function authorizeQuickBearer(bearer: string | null | undefined, binding: QuickBinding,
+  { allowMissingAudience = false, onDenied }: {
+    allowMissingAudience?: boolean
+    onDenied?: (reason: BearerDenial) => void
+  } = {}) {
+  const deny = (reason: BearerDenial) => {
+    onDenied?.(reason)
+    return undefined
+  }
+  if (!bearer) return deny('bearer_missing')
   const token = bearer?.length && bearer.length <= 8192 && /^Bearer ([\w.-]+)$/i.exec(bearer)?.[1]
-  if (!token) return
+  if (!token) return deny('bearer_format')
   const { issuer, audience, subject, clientId, scope } = binding
   const keys = issuerKeys.get(issuer) ?? createRemoteJWKSet(new URL(issuer + '/.well-known/jwks.json'), { timeoutDuration: 5000 })
   issuerKeys.set(issuer, keys)
   try {
     const { payload } = await jwtVerify(token, keys, {
-      issuer, audience, subject, algorithms: ['RS256'], requiredClaims: ['exp', 'iat'],
+      issuer, subject, algorithms: ['RS256'], requiredClaims: ['exp', 'iat'],
+      ...(allowMissingAudience ? {} : { audience }),
     })
-    if (payload.sub === subject && payload.aud === audience && payload.client_id === clientId && payload.token_use === 'access'
-      && typeof payload.scope === 'string' && payload.scope.split(' ').includes(scope)) return payload.sub
-  } catch {
-    return
+    if (payload.aud !== undefined && payload.aud !== audience) return deny('audience_mismatch')
+    if (payload.client_id !== clientId) return deny('client_mismatch')
+    if (payload.token_use !== 'access') return deny('token_type')
+    if (typeof payload.scope !== 'string' || !payload.scope.split(' ').includes(scope)) return deny('scope_mismatch')
+    return subject
+  } catch (error) {
+    return deny(verificationDenial(error))
   }
+}
+
+export function quickCaseMatches(value: unknown, investigationId: string) {
+  const args = record(value)
+  return Boolean(args && Object.keys(args).length === 1 && args.investigationId === investigationId)
+}
+
+export function quickInvestigationResult(result: NonNullable<Awaited<ReturnType<typeof readBoundInvestigation>>>) {
+  const { investigationId, status, evidence, recommendation } = result.view
+  return { investigationId, status, evidence, recommendation, execution: result.execution, source: result.source, observedAt: result.observedAt }
 }
 
 function json(body: unknown, status = 200) {
@@ -67,7 +107,7 @@ export async function quickMcp(request: Request): Promise<Response> {
   if (!config?.oauth) return json({ error: 'Quick MCP is unavailable.' }, 503)
   const origin = request.headers.get('origin')
   if (origin && origin !== new URL(config.oauth.audience).origin) return json({ error: 'Origin denied.' }, 403)
-  const authenticatedOwnerSubject = await authorize(request, config.oauth)
+  const authenticatedOwnerSubject = await authorizeQuickBearer(request.headers.get('authorization'), config.oauth)
   if (!authenticatedOwnerSubject) {
     return new Response(null, { status: 401, headers: { 'WWW-Authenticate': 'Bearer', 'Cache-Control': 'no-store' } })
   }
@@ -82,29 +122,26 @@ export async function quickMcp(request: Request): Promise<Response> {
   if (message?.jsonrpc !== '2.0' || typeof message.method !== 'string') return error(-32600, 'Invalid request.')
   if (message.method === 'notifications/initialized' && id === undefined) return new Response(null, { status: 202 })
   if (!hasId) return error(-32600, 'Invalid request ID.')
+  const operations = config.quickReadOnly ? [quickRead] : [quickStart, quickRead]
   switch (message.method) {
     case 'initialize':
       return reply({ protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'runops-investigations', version: '1.0.0' } })
     case 'ping':
       return reply({})
     case 'tools/list':
-      return reply({ tools })
+      return reply({ tools: operations.map(operation => operation.tool) })
     case 'tools/call': {
       const params = record(message.params)
       const args = record(params?.arguments)
-      const name = params?.name
-      if (typeof name !== 'string' || !Object.hasOwn(methods, name)) return error(-32602, 'Unknown tool.')
-      if (!args || Object.keys(args).length !== 1 || args.investigationId !== config.boundCase.investigationId) {
+      const operation = operations.find(operation => operation.tool.name === params?.name)
+      if (!operation) return error(-32602, 'Unknown tool.')
+      if (!quickCaseMatches(args, config.boundCase.investigationId)) {
         return error(-32602, 'The investigation is unavailable.')
       }
       try {
-        const result = await methods[name as keyof typeof methods](config, authenticatedOwnerSubject)
+        const result = await operation.run(config, authenticatedOwnerSubject)
         if (!result) return error(-32000, 'The investigation is unavailable.')
-        const { investigationId, status, evidence, recommendation } = result.view
-        return reply({ content: [{ type: 'text', text: JSON.stringify({
-          investigationId, status, evidence, recommendation, execution: result.execution,
-          source: result.source, observedAt: result.observedAt,
-        }) }] })
+        return reply({ content: [{ type: 'text', text: JSON.stringify(quickInvestigationResult(result)) }] })
       } catch {
         return error(-32000, 'The investigation is unavailable.')
       }
