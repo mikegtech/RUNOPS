@@ -72,7 +72,9 @@ jobs:
       - name: Build and validate public artifact
         run: python3 infra/deployment/scripts/artifact.py "$RUNNER_TEMP/showcase" "$GITHUB_SHA"
       - name: Qualify the generated site before AWS authentication
-        run: node infra/deployment/scripts/verify-browser.mjs local "$RUNNER_TEMP/showcase/site" "$RUNNER_TEMP/local-screenshots"
+        run: |
+          node infra/deployment/scripts/verify-browser.mjs local "$RUNNER_TEMP/showcase/site" "$RUNNER_TEMP/local-screenshots"
+          node infra/deployment/scripts/verify-browser.mjs local-opaque "$RUNNER_TEMP/showcase/site" "$RUNNER_TEMP/opaque-screenshots"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: showcase-${{ github.run_id }}
