@@ -6,6 +6,7 @@ import { agentById, type runSimulationCommand, type SimulationCommand } from './
 
 export interface DemoContext {
   state: Simulation
+  incidentHref: string
   run(command: SimulationCommand): ReturnType<typeof runSimulationCommand>
   reset(): void
 }

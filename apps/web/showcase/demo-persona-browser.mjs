@@ -42,8 +42,9 @@ async function serve(opaque) {
 }
 
 async function exercise(origin, width, opaque) {
-  const page = await browser.newPage({ viewport: { width, height: 900 }, isMobile: width < 700, hasTouch: width < 700,
+  const context = await browser.newContext({ viewport: { width, height: 900 }, isMobile: width < 700, hasTouch: width < 700,
     acceptDownloads: true, ...(opaque ? {} : { serviceWorkers: 'block' }) })
+  const page = await context.newPage()
   if (!opaque) await page.addInitScript(() => {
     localStorage.setItem('runops.product.theme', 'dark')
     localStorage.setItem('runops.v1.showcase.preferences', JSON.stringify({ workspace: 'Reliability lab', environment: 'Staging' }))
@@ -59,7 +60,7 @@ async function exercise(origin, width, opaque) {
     const fromIsolationProbe = observedIsolation && (message.text() + message.location().url).includes('/workspace/api/experience')
     if (message.type() === 'error' && !fromIsolationProbe) errors.push(message.text())
   })
-  await page.route('**/*', route => {
+  await context.route('**/*', route => {
     const request = route.request()
     const url = new URL(request.url())
     if (docsNavigation && url.href === new URL(catalog.repository).href) {
@@ -131,15 +132,65 @@ async function exercise(origin, width, opaque) {
     await button('Confirm approval').click()
     await button('Simulate authorized operation').click()
     await button('Verify operational state').waitFor()
+    const executedUrl = page.url()
     await page.reload()
     await button('Verify operational state').click()
     await button('Inspect verification receipt').waitFor()
+    const verifiedUrl = page.url()
+    assert.notEqual(executedUrl, verifiedUrl)
     await page.goBack()
     await hook('result').waitFor()
     await page.goForward()
     await button('Inspect verification receipt').waitFor()
     await page.reload()
     await button('Inspect verification receipt').waitFor()
+
+    // Loading a different checkpoint for the same route must replace the current projection in this document.
+    await page.evaluate(() => { window.demoDocumentFixture = true })
+    await page.goto(executedUrl)
+    await button('Verify operational state').waitFor()
+    assert.equal(await page.evaluate(() => window.demoDocumentFixture), true)
+    assert.equal(page.url(), executedUrl)
+    await page.goBack()
+    await button('Inspect verification receipt').waitFor()
+    assert.equal(page.url(), verifiedUrl)
+    await page.goForward()
+    await button('Verify operational state').waitFor()
+    assert.equal(page.url(), executedUrl)
+    await page.goto(verifiedUrl)
+    await button('Inspect verification receipt').waitFor()
+
+    const fresh = await context.newPage()
+    try {
+      await fresh.goto(executedUrl)
+      await fresh.getByRole('button', { name: 'Verify operational state', exact: true }).waitFor()
+      assert.equal(await fresh.locator('html').getAttribute('data-theme'), 'dark')
+      await fresh.goto(verifiedUrl)
+      await fresh.getByRole('button', { name: 'Inspect verification receipt', exact: true }).waitFor()
+      assert.equal(fresh.url(), verifiedUrl)
+    } finally { await fresh.close() }
+
+    const savedState = new URL(verifiedUrl).hash.split('#').at(-1)
+    await page.goto(origin + '/#/overview#' + savedState)
+    await page.getByRole('heading', { name: 'Operations overview', exact: true }).waitFor()
+    if (width < 700) await button('More').click()
+    const incidentLink = hook('incident-link').filter({ visible: true })
+    const incidentHref = '/demo/incident#/#' + savedState
+    assert.equal(await incidentLink.getAttribute('href'), incidentHref)
+    await incidentLink.click()
+    await page.waitForURL(origin + incidentHref)
+    await hook('result').waitFor()
+    assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark')
+    await page.reload()
+    await hook('result').waitFor()
+    await page.goto(verifiedUrl)
+    await button('Inspect verification receipt').waitFor()
+
+    await button('Operator account menu').click()
+    await button('Sign out').click()
+    const signOut = page.getByRole('dialog', { name: 'Sign out of demo session?', exact: true })
+    await signOut.getByText('Demo preferences and simulated records survive when you reopen the saved demo URL. Free-text drafts clear on reload.', { exact: true }).waitFor()
+    await signOut.getByRole('button', { name: 'Cancel', exact: true }).click()
 
     await button('Environment: Production').click()
     await button('Staging').click()
@@ -200,6 +251,6 @@ async function exercise(origin, width, opaque) {
     assert.equal(page.context().pages().length, 1)
     assert.deepEqual(unexpected, [])
     assert.deepEqual(errors, [])
-    console.log(`Verified ${opaque ? 'opaque' : 'ordinary'} demo persona, drawer, reload, approval replay, scoped reset, catalog and resource navigation at ${width}px.`)
-  } finally { await page.close() }
+    console.log(`Verified ${opaque ? 'opaque' : 'ordinary'} incident links, saved URL and history restoration, sign-out copy, scoped reset, catalog and isolation at ${width}px.`)
+  } finally { await context.close() }
 }

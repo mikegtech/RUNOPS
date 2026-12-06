@@ -27,6 +27,7 @@ interface ShellProps {
   name?: string
   signOut?: () => void
   paused?: boolean
+  incidentHref?: string
   demonstrationJourney?: ReactNode
   search?: (query: string) => { name: string; description: string; location: ProductLocation }[]
   theme?: Theme
@@ -336,7 +337,7 @@ export function ProductShell(props: ShellProps) {
       signOut?.()
       return
     }
-    showDialog('Sign out of demo session?', <><p>Your synthetic records stay in this page until it reloads.</p>
+    showDialog('Sign out of demo session?', <><p>Demo preferences and simulated records survive when you reopen the saved demo URL. Free-text drafts clear on reload.</p>
       <div className="actions"><Button variant="primary" onClick={() => { closeDialog(); signOut?.() }}>Sign out</Button>
         <Button onClick={closeDialog}>Cancel</Button></div></>)
   }
@@ -367,7 +368,7 @@ export function ProductShell(props: ShellProps) {
     showDialog('Workspaces', <div className="menuwrap">
       {destinations.filter(([key]) => !['overview', 'agents', 'investigations', 'assistant'].includes(key)).map(([key, label, symbol]) =>
         <Button key={key} icon={symbol} onClick={() => go({ section: key })}>{label}</Button>)}
-      {mode === 'showcase' && <a className="btn showcase-incident-entry" href="/demo/incident" data-showcase-incident-link>
+      {mode === 'showcase' && props.incidentHref && <a className="btn showcase-incident-entry" href={props.incidentHref} data-showcase-incident-link>
         <Icon name="investigate" size={17} />Incident demonstration
       </a>}
       <Button icon="user" onClick={account}>Account</Button>

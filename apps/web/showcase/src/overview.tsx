@@ -37,7 +37,7 @@ const activity = [
 ] as const
 
 export function Overview() {
-  const { state, run } = useDemo()
+  const { state, run, incidentHref } = useDemo()
   const { ask, dialog, environment, go } = useProduct()
   const [period, setPeriod] = useState('24 hours')
   const [mobile, setMobile] = useState(() => window.matchMedia('(max-width: 700px)').matches)
@@ -117,7 +117,7 @@ export function Overview() {
       <Box icon="connect" /><div className="rowcopy"><strong>Managed-service connections</strong>
         <small>Service maturity and evidence · AWS Continuum preview pending</small></div>
       <Navigate section="connections" className="textbtn">Manage connections</Navigate>
-      {!mobile && <a className="textbtn showcase-incident-entry desktop-incident-entry" href="/demo/incident" data-showcase-incident-link>Incident demonstration</a>}
+      {!mobile && <a className="textbtn showcase-incident-entry desktop-incident-entry" href={incidentHref} data-showcase-incident-link>Incident demonstration</a>}
     </section>
   </>
 }

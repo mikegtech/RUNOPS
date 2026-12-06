@@ -35,22 +35,30 @@ function App() {
     return { checkpoint, simulations: restoreSimulations(checkpoint) }
   })
   const latest = useRef(saved)
+  const [restored, setRestored] = useState(0)
   const { workspace, environment, theme } = saved.checkpoint
   const scope = workspace + ' / ' + environment
   const initialScenario = useMemo(() => newSimulation(scope), [scope])
   const fragment = encodeCheckpoint(saved.checkpoint)
   const limitReached = atStepLimit(saved.checkpoint)
-  const activeHash = useRouterState({ select: current => current.location.hash })
-  const navigate = useNavigate()
-  useLayoutEffect(() => {
-    // Replace the current route entry so reloading or returning through history preserves the current demo.
-    // The checkpoint is inside the URL fragment, which never reaches the host.
-    if (activeHash !== fragment) void navigate({ hash: () => fragment, replace: true, resetScroll: false, hashScrollIntoView: false })
-  }, [activeHash, fragment, navigate])
+  useLayoutEffect(() => browserHistory.subscribe(({ location }) => {
+    const incoming = location.hash.slice(1)
+    const current = encodeCheckpoint(latest.current.checkpoint)
+    if (incoming === current) return
+    const checkpoint = decodeCheckpoint(incoming)
+    if (encodeCheckpoint(checkpoint) === current) return
+    latest.current = { checkpoint, simulations: restoreSimulations(checkpoint) }
+    setSaved(latest.current)
+    setRestored(count => count + 1)
+  }), [])
 
   function save(checkpoint: DemoCheckpoint, simulations = latest.current.simulations) {
     latest.current = { checkpoint, simulations }
     setSaved(latest.current)
+    // Only a local change updates the current history entry. Incoming URLs are read by the subscriber.
+    const { pathname, search, hash, state } = browserHistory.location
+    const updated = fragmentSuffix(encodeCheckpoint(checkpoint))
+    if (updated !== hash) browserHistory.replace(pathname + search + updated, state)
   }
 
   const run: DemoContext['run'] = command => {
@@ -73,41 +81,48 @@ function App() {
     save({ ...checkpoint, commands }, next)
   }
 
-  return <DemoScope key={scope} workspace={workspace} environment={environment} theme={theme} fragment={fragment} limitReached={limitReached}
+  return <DemoScope key={scope + ':' + restored} workspace={workspace} environment={environment} theme={theme} fragment={fragment} limitReached={limitReached}
+    latestFragment={() => encodeCheckpoint(latest.current.checkpoint)}
     onTheme={value => save({ ...latest.current.checkpoint, theme: value })}
     state={saved.simulations[scope] ?? initialScenario} run={run} reset={reset}
     setWorkspace={value => { if (isDemoWorkspace(value)) save({ ...latest.current.checkpoint, workspace: value }) }}
     setEnvironment={value => { if (isDemoEnvironment(value)) save({ ...latest.current.checkpoint, environment: value }) }} />
 }
 
+function fragmentSuffix(fragment: string) {
+  return fragment ? '#' + fragment : ''
+}
+
 function atStepLimit(checkpoint: DemoCheckpoint) {
   return Object.values(checkpoint.commands).reduce((count, commands) => count + commands.length, 0) >= maxSavedSteps
 }
 
-function DemoScope(props: DemoContext & { workspace: string; environment: string; setWorkspace(value: string): void; setEnvironment(value: string): void;
-  theme: Theme; onTheme(value: Theme): void; fragment: string; limitReached: boolean }) {
-  const { state, run, reset, fragment, limitReached, ...workspace } = props
+function DemoScope(props: Omit<DemoContext, 'incidentHref'> & { workspace: string; environment: string; setWorkspace(value: string): void; setEnvironment(value: string): void;
+  theme: Theme; onTheme(value: Theme): void; fragment: string; latestFragment(): string; limitReached: boolean }) {
+  const { state, run, reset, fragment, latestFragment, limitReached, ...workspace } = props
   const [resetCount, setResetCount] = useState(0)
   const [paused, setPaused] = useState(false)
   const path = useRouterState({ select: current => current.location.pathname })
   const navigate = useNavigate()
+  const incidentHref = '/demo/incident' + (fragment ? '#/' + fragmentSuffix(fragment) : '')
+  const navigateTo = (to: string) => { void navigate({ to, hash: latestFragment, hashScrollIntoView: false }) }
   const location = currentLocation(path)
   const name = location && recordName(location, state)
   useEffect(() => {
     document.title = (name ?? (location ? destinationName(location.section) : 'Page unavailable')) + ' · RUNOPS — Enterprise Agent Operations V1.1.1'
   }, [name, path])
-  return <DemoProvider value={{ state, run, reset: () => { reset(); setResetCount(value => value + 1) } }}>
+  return <DemoProvider value={{ state, run, incidentHref, reset: () => { reset(); setResetCount(value => value + 1) } }}>
     <ProductShell key={String(paused)} mode="showcase" name={demoUser} location={location ?? { section: 'overview' }} recordName={name}
       screenContext={demoScreenContext(location, state)} demonstrationJourney={<DemonstrationJourney />}
-      navigate={target => { void navigate({ to: routePath(target), hash: () => fragment, hashScrollIntoView: false }) }}
-      url={target => '/#' + routePath(target) + (fragment ? '#' + fragment : '')}
+      navigate={target => navigateTo(routePath(target))}
+      url={target => '/#' + routePath(target) + fragmentSuffix(fragment)} incidentHref={incidentHref}
       search={query => searchRecords(query, state)} assistant={settings => <DemoAssistant key={resetCount} {...settings} />}
       notifications={attention(state).map(([name, description, section, record]) => ({ name, description, location: { section, record } }))}
       paused={paused} signOut={() => setPaused(true)} {...workspace}>{paused
         ? <><PageHeading title="Operator signed out" description="Your synthetic operator session has ended." />
           <Empty title="Demo workspace"><button className="btn primary" type="button" onClick={() => {
             setPaused(false)
-            void navigate({ to: '/overview' })
+            navigateTo('/overview')
           }}>Resume demo session</button></Empty></>
         : <>{limitReached && <Callout title="Saved demo limit reached" warning>Reset a demo workspace from Settings to save more simulation steps.</Callout>}<Outlet /></>}</ProductShell>
   </DemoProvider>
