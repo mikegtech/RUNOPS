@@ -84,7 +84,7 @@ async function referenceScreens(page, name, width, height) {
     assert.equal(await opener.evaluate(element => document.activeElement === element), true, 'drawer restores focus')
   }
   await page.reload()
-  assert.equal(await page.locator('html').getAttribute('data-theme'), 'light')
+  await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark')
 }
 
 async function exerciseRoutes(page, width) {

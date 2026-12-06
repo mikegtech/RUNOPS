@@ -6,7 +6,7 @@ import type { Destination } from '../../src/product/routes'
 import { useDemo } from './context'
 import { agents, appNames, prompts } from './fixtures'
 import type { Simulation } from './model'
-import { activeInvestigations, advanceClock, clockText, pendingApprovals, statusOf } from './simulation'
+import { activeInvestigations, clockText, pendingApprovals, statusOf } from './simulation'
 
 export function applicationHealth(state: Simulation, name: string) {
   return agents.some(agent => agent.app === name && statusOf(state, agent) !== 'Healthy') ? 'Watch' : 'Healthy'
@@ -37,7 +37,7 @@ const activity = [
 ] as const
 
 export function Overview() {
-  const { state, setState } = useDemo()
+  const { state, run } = useDemo()
   const { ask, dialog, environment, go } = useProduct()
   const [period, setPeriod] = useState('24 hours')
   const [mobile, setMobile] = useState(() => window.matchMedia('(max-width: 700px)').matches)
@@ -60,9 +60,7 @@ export function Overview() {
       <p>December 2, 2026 · {clockText(current.clock)} UTC · {environment}</p>
       <div className="actions">
         <Button variant="sm" icon="clock" onClick={() => {
-          const advanced = advanceClock(current, 60)
-          setState(advanced)
-          snapshot(advanced)
+          snapshot(run(['clock']).state)
         }}>Advance demo clock 60 min</Button>
         <Button variant="sm" icon="play" onClick={() => go({ section: 'settings' })}>Demo walkthrough</Button>
       </div>

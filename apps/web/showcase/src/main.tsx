@@ -1,24 +1,25 @@
 import { createHashHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useNavigate, useRouterState } from '@tanstack/react-router'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Empty, Navigate, PageHeading, useProduct } from '../../src/product/components'
+import { Callout, Empty, Navigate, PageHeading, useProduct } from '../../src/product/components'
 import { destinationName, isDestination, routePath, type ProductLocation, type Theme } from '../../src/product/routes'
 import { ProductShell } from '../../src/product/shell'
 import '../../src/product/product.css'
 import { Agents } from './agents'
 import { DemoAssistant } from './assistant'
-import { DemoProvider, recordName, searchRecords } from './context'
+import { DemoProvider, recordName, searchRecords, type DemoContext } from './context'
+import { decodeCheckpoint, encodeCheckpoint, isDemoEnvironment, isDemoWorkspace, maxSavedSteps, restoreSimulations, type DemoCheckpoint } from './checkpoint'
 import { Approvals, Investigations, Security } from './governance'
 import { Overview, attention } from './overview'
 import { MissingRecord } from './records'
-import type { Simulation } from './model'
-import { newSimulation } from './simulation'
+import { newSimulation, runSimulationCommand } from './simulation'
 import { demoScreenContext } from './screen-context'
 import { Applications, DemonstrationJourney, Knowledge, Observability, PublicConnections, Settings, Work } from './workspaces'
 
 const defaultLocation: ProductLocation = document.body.dataset.entry === 'incident'
   ? { section: 'investigations', record: 'INV-042' } : { section: 'overview' }
 const demoUser = 'Morgan Ellis'
+const browserHistory = createHashHistory()
 
 function currentLocation(path: string): ProductLocation | undefined {
   if (path === '/') return defaultLocation
@@ -29,20 +30,63 @@ function currentLocation(path: string): ProductLocation | undefined {
 }
 
 function App() {
-  const [preferences, setPreferences] = useState({ workspace: 'Run team', environment: 'Production' })
-  const [theme, setTheme] = useState<Theme>('light')
-  const [changes, setChanges] = useState<Record<string, Simulation>>({})
-  const scope = preferences.workspace + ' / ' + preferences.environment
+  const [saved, setSaved] = useState(() => {
+    const checkpoint = decodeCheckpoint(browserHistory.location.hash.slice(1))
+    return { checkpoint, simulations: restoreSimulations(checkpoint) }
+  })
+  const latest = useRef(saved)
+  const { workspace, environment, theme } = saved.checkpoint
+  const scope = workspace + ' / ' + environment
   const initialScenario = useMemo(() => newSimulation(scope), [scope])
-  return <DemoScope key={scope} scope={scope} {...preferences} theme={theme} onTheme={setTheme}
-    state={changes[scope] ?? initialScenario} setState={state => setChanges(previous => ({ ...previous, [scope]: state }))}
-    setWorkspace={workspace => setPreferences(previous => ({ ...previous, workspace }))}
-    setEnvironment={environment => setPreferences(previous => ({ ...previous, environment }))} />
+  const fragment = encodeCheckpoint(saved.checkpoint)
+  const limitReached = atStepLimit(saved.checkpoint)
+  const activeHash = useRouterState({ select: current => current.location.hash })
+  const navigate = useNavigate()
+  useLayoutEffect(() => {
+    // Replace the current route entry so reloading or returning through history preserves the current demo.
+    // The checkpoint is inside the URL fragment, which never reaches the host.
+    if (activeHash !== fragment) void navigate({ hash: () => fragment, replace: true, resetScroll: false, hashScrollIntoView: false })
+  }, [activeHash, fragment, navigate])
+
+  function save(checkpoint: DemoCheckpoint, simulations = latest.current.simulations) {
+    latest.current = { checkpoint, simulations }
+    setSaved(latest.current)
+  }
+
+  const run: DemoContext['run'] = command => {
+    const { checkpoint, simulations } = latest.current
+    const state = simulations[scope] ?? initialScenario
+    if (atStepLimit(checkpoint)) return { state, message: 'Reset a demo workspace to save more simulation steps.' }
+    const result = runSimulationCommand(state, scope, command)
+    if (result.state !== state) save({ ...checkpoint, commands: {
+      ...checkpoint.commands, [scope]: [...(checkpoint.commands[scope] ?? []), command],
+    } }, { ...simulations, [scope]: result.state })
+    return result
+  }
+
+  function reset() {
+    const { checkpoint, simulations } = latest.current
+    const commands = { ...checkpoint.commands }
+    const next = { ...simulations }
+    delete commands[scope]
+    delete next[scope]
+    save({ ...checkpoint, commands }, next)
+  }
+
+  return <DemoScope key={scope} workspace={workspace} environment={environment} theme={theme} fragment={fragment} limitReached={limitReached}
+    onTheme={value => save({ ...latest.current.checkpoint, theme: value })}
+    state={saved.simulations[scope] ?? initialScenario} run={run} reset={reset}
+    setWorkspace={value => { if (isDemoWorkspace(value)) save({ ...latest.current.checkpoint, workspace: value }) }}
+    setEnvironment={value => { if (isDemoEnvironment(value)) save({ ...latest.current.checkpoint, environment: value }) }} />
 }
 
-function DemoScope(props: { scope: string; workspace: string; environment: string; setWorkspace(value: string): void; setEnvironment(value: string): void;
-  state: Simulation; setState(state: Simulation): void; theme: Theme; onTheme(value: Theme): void }) {
-  const { scope, state, setState, ...workspace } = props
+function atStepLimit(checkpoint: DemoCheckpoint) {
+  return Object.values(checkpoint.commands).reduce((count, commands) => count + commands.length, 0) >= maxSavedSteps
+}
+
+function DemoScope(props: DemoContext & { workspace: string; environment: string; setWorkspace(value: string): void; setEnvironment(value: string): void;
+  theme: Theme; onTheme(value: Theme): void; fragment: string; limitReached: boolean }) {
+  const { state, run, reset, fragment, limitReached, ...workspace } = props
   const [resetCount, setResetCount] = useState(0)
   const [paused, setPaused] = useState(false)
   const path = useRouterState({ select: current => current.location.pathname })
@@ -52,10 +96,11 @@ function DemoScope(props: { scope: string; workspace: string; environment: strin
   useEffect(() => {
     document.title = (name ?? (location ? destinationName(location.section) : 'Page unavailable')) + ' · RUNOPS — Enterprise Agent Operations V1.1.1'
   }, [name, path])
-  return <DemoProvider value={{ state, setState, reset: () => { setState(newSimulation(scope)); setResetCount(value => value + 1) } }}>
+  return <DemoProvider value={{ state, run, reset: () => { reset(); setResetCount(value => value + 1) } }}>
     <ProductShell key={String(paused)} mode="showcase" name={demoUser} location={location ?? { section: 'overview' }} recordName={name}
       screenContext={demoScreenContext(location, state)} demonstrationJourney={<DemonstrationJourney />}
-      navigate={target => { void navigate({ to: routePath(target) }) }} url={target => '/#' + routePath(target)}
+      navigate={target => { void navigate({ to: routePath(target), hash: () => fragment, hashScrollIntoView: false }) }}
+      url={target => '/#' + routePath(target) + (fragment ? '#' + fragment : '')}
       search={query => searchRecords(query, state)} assistant={settings => <DemoAssistant key={resetCount} {...settings} />}
       notifications={attention(state).map(([name, description, section, record]) => ({ name, description, location: { section, record } }))}
       paused={paused} signOut={() => setPaused(true)} {...workspace}>{paused
@@ -64,7 +109,7 @@ function DemoScope(props: { scope: string; workspace: string; environment: strin
             setPaused(false)
             void navigate({ to: '/overview' })
           }}>Resume demo session</button></Empty></>
-        : <Outlet />}</ProductShell>
+        : <>{limitReached && <Callout title="Saved demo limit reached" warning>Reset a demo workspace from Settings to save more simulation steps.</Callout>}<Outlet /></>}</ProductShell>
   </DemoProvider>
 }
 
@@ -105,7 +150,7 @@ const root = createRootRoute({ component: App, notFoundComponent: UnknownPage })
 const home = createRoute({ getParentRoute: () => root, path: '/', component: RouteContent })
 const section = createRoute({ getParentRoute: () => root, path: '/$section', component: RouteContent })
 const detail = createRoute({ getParentRoute: () => root, path: '/$section/$record', component: RouteContent })
-const router = createRouter({ routeTree: root.addChildren([home, section, detail]), history: createHashHistory(), scrollRestoration: true })
+const router = createRouter({ routeTree: root.addChildren([home, section, detail]), history: browserHistory, scrollRestoration: true })
 const mount = document.getElementById('product-root')
 if (!mount) throw new Error('RUNOPS product mount is missing.')
 createRoot(mount).render(<RouterProvider router={router} />)

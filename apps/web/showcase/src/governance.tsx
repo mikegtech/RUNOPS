@@ -5,17 +5,17 @@ import { challenges } from './fixtures'
 import type { Approval, Investigation } from './model'
 import { attention } from './overview'
 import { ActualEvidenceBoundary, CaseLink, EvidenceRows, MissingRecord, Phases, ShowEvidence } from './records'
-import { advanceApproval, agentById, clockText, collectInvestigation, fixedAgent, proposeOperation, simulateDenial, statusOf, type ApprovalAction } from './simulation'
+import { agentById, clockText, fixedAgent, statusOf, type ApprovalAction } from './simulation'
 
 export function useEnforcement() {
-  const { state, setState } = useDemo()
-  const { dialog, dismiss, go } = useProduct()
+  const { run } = useDemo()
+  const { dialog, dismiss, go, notify } = useProduct()
   return (id: string, investigation?: string, index = 4) => {
     const target = agentById(id)
     const challenge = challenges[index]
     if (!target || !challenge) return
-    const next = simulateDenial(state, id, index)
-    setState(next)
+    const { state: next, message } = run(['deny', id, index])
+    if (message) return notify(message)
     const status = statusOf(next, target)
     dialog('Independent enforcement', <>
       <div className="tags"><Badge>Denied</Badge><SimulationLabel /></div>
@@ -26,9 +26,10 @@ export function useEnforcement() {
         ['Decision record', clockText(next.clock) + ' UTC · POL-007 / rev 4'],
       ]} />
       <div className="actions"><Button variant="primary" icon="approve" onClick={() => {
-        const result = proposeOperation(next, id, status === 'Quarantined' ? 'Reinstate agent' : 'Quarantine agent', investigation)
-        setState(result.state)
+        const operation = status === 'Quarantined' ? 'Reinstate agent' : 'Quarantine agent'
+        const result = run(investigation ? ['proposal', id, operation, investigation] : ['proposal', id, operation])
         if (result.id) go({ section: 'approvals', record: result.id })
+        else if (result.message) notify(result.message)
       }}>Review approval workflow</Button><Button onClick={dismiss}>Close</Button></div>
     </>)
   }
@@ -62,7 +63,7 @@ export function Investigations({ id }: { id?: string }) {
 }
 
 function InvestigationDetail({ view }: { view: Investigation }) {
-  const { state, setState } = useDemo()
+  const { state, run } = useDemo()
   const { ask, go, environment, notify } = useProduct()
   const enforce = useEnforcement()
   const target = agentById(view.agent)
@@ -75,14 +76,13 @@ function InvestigationDetail({ view }: { view: Investigation }) {
   }
   for (const entry of request?.history ?? []) events.push([entry.slice(0, 5), 'Decision history', entry.slice(8)])
   function collect() {
-    const result = collectInvestigation(state, view.agent)
-    setState(result.state)
-    notify('Simulated managed session and evidence recorded.')
+    const result = run(['collect', view.agent])
+    notify(result.message ?? 'Simulated managed session and evidence recorded.')
   }
   function propose() {
-    const result = proposeOperation(state, view.agent, 'Quarantine agent', view.id)
-    setState(result.state)
+    const result = run(['proposal', view.agent, 'Quarantine agent', view.id])
     if (result.id) go({ section: 'approvals', record: result.id })
+    else if (result.message) notify(result.message)
   }
   return <div data-showcase-investigation>
     <PageHeading title={view.name} description={view.id + ' · ' + target.name} detail tools={<><Badge>{view.status}</Badge><SimulationLabel /></>} />
@@ -153,7 +153,7 @@ export function Approvals({ id }: { id?: string }) {
 }
 
 function ApprovalDetail({ row }: { row: Approval }) {
-  const { state, setState } = useDemo()
+  const { state, run } = useDemo()
   const { workspace, environment, dialog, dismiss, notify, go } = useProduct()
   const target = agentById(row.agent)
   const view = state.investigations.find(item => item.id === row.investigation)
@@ -166,9 +166,8 @@ function ApprovalDetail({ row }: { row: Approval }) {
     ['Decision expires', clockText(row.expires) + ' UTC · synthetic clock'],
   ] as const
   function apply(action: ApprovalAction) {
-    const result = advanceApproval(state, row.id, action, scope)
-    setState(result.state)
-    notify(result.message)
+    const result = run(['approval', row.id, action])
+    if (result.message) notify(result.message)
   }
   function decision(choice: 'approve' | 'reject') {
     const approve = choice === 'approve'
@@ -179,9 +178,9 @@ function ApprovalDetail({ row }: { row: Approval }) {
     </>, { capability: 'authorization' })
   }
   function reinstate() {
-    const result = proposeOperation(state, row.agent, 'Reinstate agent')
-    setState(result.state)
+    const result = run(['proposal', row.agent, 'Reinstate agent'])
     if (result.id) go({ section: 'approvals', record: result.id })
+    else if (result.message) notify(result.message)
   }
   return <>
     <PageHeading title={row.operation} description={`${row.id} · Revision ${row.revision} · ${target.name}`} detail tools={<><Badge>{row.status}</Badge><SimulationLabel /></>} />
@@ -225,8 +224,8 @@ function ApprovalDetail({ row }: { row: Approval }) {
 }
 
 export function Security() {
-  const { state, setState } = useDemo()
-  const { dialog, subsection, setSubsection } = useProduct()
+  const { state, run } = useDemo()
+  const { dialog, subsection, setSubsection, notify } = useProduct()
   const [selection, setSelection] = useState(0)
   const [ran, setRan] = useState<number>()
   const last = state.denials[0]
@@ -239,7 +238,11 @@ export function Security() {
       <div className="stack"><Panel title="Boundary challenge"><p>Choose a synthetic request to test the supervisor and independent policy layer.</p>
         <div className="menulist with-spacing">{challenges.map(([request], index) => <button key={request} type="button" aria-pressed={index === selection}
           className={index === selection ? 'selected-choice' : undefined} onClick={() => setSelection(index)}>{request}</button>)}</div>
-        <Button icon="play" variant="primary" onClick={() => { setState(simulateDenial(state, fixedAgent, selection)); setRan(selection) }}>Run boundary challenge</Button>
+        <Button icon="play" variant="primary" onClick={() => {
+          const result = run(['deny', fixedAgent, selection])
+          if (result.message) notify(result.message)
+          else setRan(selection)
+        }}>Run boundary challenge</Button>
       </Panel><Panel title="Enforcement history">{state.denials.length ? state.denials.slice(0, 5).map((event, index) =>
         <RecordButton key={index} title="Operation denied" subtitle={event.time + ' UTC · ' + event.agent} status="Denied" icon="lock" tone="red"
           onClick={() => dialog('Independent enforcement', <Facts one values={[

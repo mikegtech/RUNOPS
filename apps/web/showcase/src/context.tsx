@@ -2,11 +2,11 @@ import { createContext, useContext, type ReactNode } from 'react'
 import { destinations, type ProductLocation } from '../../src/product/routes'
 import { agents, appNames, documents } from './fixtures'
 import type { Simulation } from './model'
-import { agentById } from './simulation'
+import { agentById, type runSimulationCommand, type SimulationCommand } from './simulation'
 
 export interface DemoContext {
   state: Simulation
-  setState(state: Simulation): void
+  run(command: SimulationCommand): ReturnType<typeof runSimulationCommand>
   reset(): void
 }
 

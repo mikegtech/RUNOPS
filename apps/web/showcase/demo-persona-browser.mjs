@@ -21,6 +21,11 @@ try {
 async function serve(opaque) {
   const server = createServer(async (request, response) => {
     const path = new URL(request.url, 'http://localhost').pathname
+    if (path === '/workspace/api/experience') {
+      const signedIn = request.headers.cookie?.includes('workspace-fixture=authorized')
+      response.writeHead(signedIn ? 200 : 401, { 'Cache-Control': 'no-store' }).end(signedIn ? 'Private fixture' : '')
+      return
+    }
     const asset = /^\/assets\/[\w.-]+\.(?:css|js)$/.test(path)
     const file = asset ? path.slice(1) : path === '/demo/incident' ? 'demo/incident/index.html' : path === '/' ? 'index.html' : undefined
     if (!file || request.method !== 'GET') { response.writeHead(404).end(); return }
@@ -46,9 +51,14 @@ async function exercise(origin, width, opaque) {
   const errors = []
   const unexpected = []
   let docsNavigation = false
+  let probingIsolation = false
+  let observedIsolation = false
   let docsRequest
   page.on('pageerror', error => errors.push(error.message))
-  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
+  page.on('console', message => {
+    const fromIsolationProbe = observedIsolation && (message.text() + message.location().url).includes('/workspace/api/experience')
+    if (message.type() === 'error' && !fromIsolationProbe) errors.push(message.text())
+  })
   await page.route('**/*', route => {
     const request = route.request()
     const url = new URL(request.url())
@@ -56,6 +66,7 @@ async function exercise(origin, width, opaque) {
       docsRequest = request
       return route.fulfill({ contentType: 'text/html', body: '<title>Repository fixture</title>' })
     }
+    if (probingIsolation && url.origin === origin && url.pathname === '/workspace/api/experience') return route.continue()
     if (url.origin === origin && request.method() === 'GET' && !url.search
       && (['/', '/demo/incident'].includes(url.pathname) || /^\/assets\/[\w.-]+$/.test(url.pathname))) return route.continue()
     unexpected.push(url.pathname)
@@ -85,15 +96,91 @@ async function exercise(origin, width, opaque) {
     assert.equal(await composer.inputValue(), 'A page-local draft')
     await hook('assistant-close').click()
     await hook('result').waitFor()
+    const fragment = new URL(page.url()).hash
+    assert.match(fragment, /#demo-v1\.[\w-]+$/)
+    assert.equal(new URL(page.url()).search, '')
+    assert.doesNotMatch(atob(fragment.split('demo-v1.')[1].replaceAll('-', '+').replaceAll('_', '/')), /A page-local draft|cookie|token/)
 
     await page.reload()
-    await hook('run').waitFor()
-    assert.equal(await hook('result').count(), 0)
-    assert.equal(await page.locator('html').getAttribute('data-theme'), 'light')
+    await hook('result').waitFor()
+    assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark')
     await hook('assistant-open').click()
     assert.equal(await composer.inputValue(), '')
     assert.deepEqual(await page.context().cookies(), [])
     await hook('assistant-close').click()
+
+    if (opaque) {
+      await page.context().addCookies([{ url: origin, name: 'workspace-fixture', value: 'authorized', httpOnly: true, sameSite: 'Strict' }])
+      const signedIn = await page.context().request.get(origin + '/workspace/api/experience')
+      assert.equal(await signedIn.text(), 'Private fixture')
+      probingIsolation = true
+      observedIsolation = true
+      const isolation = await page.evaluate(async () => {
+        const denied = storage => { try { void window[storage].length; return false } catch { return true } }
+        const readable = await fetch('/workspace/api/experience', { credentials: 'include' })
+          .then(response => response.ok, () => false)
+        return { local: denied('localStorage'), session: denied('sessionStorage'), readable }
+      })
+      assert.deepEqual(isolation, { local: true, session: true, readable: false })
+      probingIsolation = false
+      await page.context().clearCookies()
+    }
+
+    await button('Prepare approval request').click()
+    await button('Approve revision 1').click()
+    await button('Confirm approval').click()
+    await button('Simulate authorized operation').click()
+    await button('Verify operational state').waitFor()
+    await page.reload()
+    await button('Verify operational state').click()
+    await button('Inspect verification receipt').waitFor()
+    await page.goBack()
+    await hook('result').waitFor()
+    await page.goForward()
+    await button('Inspect verification receipt').waitFor()
+    await page.reload()
+    await button('Inspect verification receipt').waitFor()
+
+    await button('Environment: Production').click()
+    await button('Staging').click()
+    await page.getByRole('heading', { name: 'Operations overview', exact: true }).waitFor()
+    const checkpointUrl = (path) => {
+      const url = new URL(page.url())
+      url.hash = `#${path}#${url.hash.split('#').at(-1)}`
+      return url.href
+    }
+    await page.goto(checkpointUrl('/approvals/APR-118'))
+    await page.getByRole('heading', { name: 'Record unavailable', exact: true }).waitFor()
+    await page.reload()
+    await button('Environment: Staging').waitFor()
+    await button('Environment: Staging').click()
+    await button('Production').click()
+    await page.getByRole('heading', { name: 'Operations overview', exact: true }).waitFor()
+    await page.goto(checkpointUrl('/approvals/APR-118'))
+    await button('Inspect verification receipt').waitFor()
+
+    await button('Operator account menu').click()
+    await button('Switch workspace').click()
+    await button('Reliability lab').click()
+    await page.getByRole('heading', { name: 'Operations overview', exact: true }).waitFor()
+    await page.reload()
+    await button('Operator account menu').click()
+    await button('Switch workspace').click()
+    const workspaceSelector = page.getByRole('dialog', { name: 'Workspace', exact: true })
+    assert.equal(await workspaceSelector.getByRole('button', { name: 'Reliability lab', exact: true }).getAttribute('aria-pressed'), 'true')
+    await workspaceSelector.getByRole('button', { name: 'Run team', exact: true }).click()
+    await page.getByRole('heading', { name: 'Operations overview', exact: true }).waitFor()
+
+    if (width < 700) await button('More').click()
+    await button('Settings').click()
+    await page.getByRole('button', { name: /^Reset this simulation/ }).click()
+    await button('Reset simulation').click()
+    await page.getByRole('heading', { name: 'Operations overview', exact: true }).waitFor()
+    await page.reload()
+    await page.getByRole('link', { name: /Runtime probe failures.*RUNOPS Test Agent/ }).first().waitFor()
+    const decoded = atob(new URL(page.url()).hash.split('demo-v1.')[1].replaceAll('-', '+').replaceAll('_', '/'))
+    assert.deepEqual(JSON.parse(decoded), ['Run team', 'Production', 'dark', []])
+
     if (width < 700) {
       await button('More').click()
       await page.getByRole('dialog', { name: 'Workspaces', exact: true }).getByRole('button', { name: 'Help & Resources', exact: true }).click()
@@ -113,6 +200,6 @@ async function exercise(origin, width, opaque) {
     assert.equal(page.context().pages().length, 1)
     assert.deepEqual(unexpected, [])
     assert.deepEqual(errors, [])
-    console.log(`Verified ${opaque ? 'opaque' : 'ordinary'} demo persona, drawer, full reload, catalog and resource navigation at ${width}px.`)
+    console.log(`Verified ${opaque ? 'opaque' : 'ordinary'} demo persona, drawer, reload, approval replay, scoped reset, catalog and resource navigation at ${width}px.`)
   } finally { await page.close() }
 }
