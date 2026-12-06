@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { chromium } from 'playwright'
 
@@ -80,11 +81,11 @@ try {
   await view(first, 'Finish signing out').waitFor()
   await heading(second, 'Operator sign-in').waitFor()
   await view(first, 'Finish signing out').click()
-  await heading(first, 'Operator access').waitFor()
+  await heading(first, 'Signed out of RUNOPS').waitFor()
   assert.equal(first.url(), new URL('signed-out', workspace).href)
   await heading(second, 'Operator sign-in').waitFor()
   await first.goto(new URL('signed-out?reason=unassigned', workspace).href)
-  await heading(first, 'Workspace access required').waitFor()
+  await heading(first, 'A workspace is next.').waitFor()
   await first.getByText(/Ask your RUNOPS workspace owner/).waitFor()
   assert.equal(await view(first, 'Try signing in again').count(), 0)
   await first.goto(new URL('signed-out?reason=sign-in#/workspace/settings', workspace).href)
@@ -95,9 +96,115 @@ try {
   assert.deepEqual(browserErrors, [])
   assert.equal((await first.request.get(new URL('api/quick/mcp', workspace).href)).status(), 404)
   console.log('Verified settings return, assignment name, unassigned guidance, sign-in retry, exact POST hashes, lost-response logout across two tabs, and the inactive MCP route.')
+  await verifyAccessScreens(browser, workspace, process.env.RUNOPS_AUTH_SCREENSHOTS)
 } finally {
   await browser.close()
   await fixture?.close()
+}
+
+async function verifyAccessScreens(browser, workspace, output) {
+  if (output) await mkdir(output, { recursive: true })
+  for (const [device, width, height] of [['desktop', 1440, 900], ['mobile', 390, 844]]) {
+    for (const theme of ['light', 'dark']) {
+      const context = await browser.newContext({ viewport: { width, height }, isMobile: device === 'mobile', hasTouch: device === 'mobile',
+        reducedMotion: 'reduce', serviceWorkers: 'block' })
+      let finishCallback = () => {}
+      const callbackPending = new Promise(resolve => { finishCallback = resolve })
+      let sessionResponse = { json: { signedIn: false, preview: false }, status: 200 }
+      const submissions = []
+      const unexpected = []
+      const errors = []
+      try {
+        await context.addInitScript(appearance => {
+          if (localStorage.getItem('runops.product.theme') === null) localStorage.setItem('runops.product.theme', appearance)
+          Object.defineProperty(navigator, 'clipboard', { value: undefined })
+        }, theme)
+        await context.route('**/*', async route => {
+          const request = route.request()
+          const url = new URL(request.url())
+          if (url.origin !== workspace.origin || !url.pathname.startsWith(workspace.pathname)) {
+            unexpected.push(url.pathname)
+            return route.abort()
+          }
+          if (url.pathname !== '/workspace/api/experience') return route.continue()
+          if (request.method() === 'GET') return route.fulfill(sessionResponse)
+          const { action } = request.postDataJSON()
+          submissions.push(action)
+          if (action === 'finish-hosted-sign-in') {
+            await callbackPending
+            return route.fulfill({ status: 401, json: { error: 'Fixture sign-in was not completed.' } })
+          }
+          assert.equal(action, 'sign-out')
+          sessionResponse = { json: { signedIn: false, preview: false }, status: 200 }
+          return route.fulfill({ json: { ...sessionResponse.json, logoutUrl: new URL('signed-out', workspace).href } })
+        })
+        const page = await context.newPage()
+        page.on('pageerror', error => errors.push(error.message))
+        page.on('console', message => {
+          if (message.type() === 'error' && message.text().includes('Content Security Policy')) errors.push(message.text())
+        })
+        async function capture(state, title) {
+          await heading(page, title).waitFor()
+          await page.waitForFunction(expected => document.documentElement.dataset.theme === expected, theme)
+          assert.equal(await page.locator('.operator-auth-story').isVisible(), device === 'desktop')
+          assert.equal(await page.locator('.operator-auth-brand').getAttribute('href'), '/')
+          const geometry = await page.locator('main').evaluate(element => ({ display: getComputedStyle(element).display,
+            viewport: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth }))
+          assert.deepEqual(geometry, { display: device === 'desktop' ? 'grid' : 'block', viewport: width, scroll: width })
+          if (output) await page.screenshot({ path: join(output, `${state}-${device}-${theme}.png`), animations: 'disabled' })
+        }
+
+        const complete = await page.goto(new URL('auth/complete', workspace).href)
+        assert.equal(complete.headers()['cache-control'], 'private, no-store')
+        assert.equal(complete.headers()['referrer-policy'], 'no-referrer')
+        await page.getByRole('status').getByText('Checking identity and assignment').waitFor()
+        const spinner = page.locator('.operator-auth-spinner')
+        assert.equal(await spinner.evaluate(element => getComputedStyle(element).animationName), 'none')
+        assert.equal(await page.getByRole('alert').count(), 0)
+        await capture('complete', 'Checking your workspace access…')
+        finishCallback()
+        await capture('failed', 'We couldn’t complete sign-in.')
+        assert.equal(new URL(page.url()).searchParams.get('reason'), 'sign-in')
+        await view(page, 'Try signing in again').waitFor()
+
+        await page.goto(new URL('signed-out?reason=unassigned', workspace).href)
+        await capture('unassigned', 'A workspace is next.')
+        await view(page, 'Copy access request').click()
+        assert.match(await page.getByRole('textbox', { name: /Copy this request/ }).inputValue(), /assign my organization account/)
+        assert.equal(await view(page, 'Try signing in again').count(), 0)
+        assert.equal(await page.getByRole('link', { name: 'Return to operator workspace' }).getAttribute('href'), '/workspace/')
+        assert.equal(await page.getByRole('link', { name: 'Return to public showcase' }).getAttribute('href'), '/')
+
+        const signedOut = new URL('signed-out', workspace).href
+        const logout = await page.goto(signedOut)
+        assert.equal(logout.headers()['cache-control'], 'private, no-store')
+        assert.equal(logout.headers()['referrer-policy'], 'no-referrer')
+        await capture('signed-out', 'Signed out of RUNOPS')
+        await view(page, 'Sign in again').waitFor()
+        const opposite = theme === 'light' ? 'dark' : 'light'
+        await view(page, `Use ${opposite} appearance`).click()
+        assert.equal(await page.locator('html').getAttribute('data-theme'), opposite)
+
+        for (const response of [{ json: { signedIn: true }, status: 200 }, { json: { error: 'Fixture unavailable.' }, status: 503 }]) {
+          sessionResponse = response
+          await page.reload()
+          await heading(page, 'We couldn’t confirm sign-out.').waitFor()
+          assert.equal(await heading(page, 'Signed out of RUNOPS').count(), 0)
+          assert.equal(await page.locator('html').getAttribute('data-theme'), opposite)
+        }
+        assert.deepEqual(submissions, ['finish-hosted-sign-in'])
+        await view(page, 'Finish signing out').click()
+        await heading(page, 'Signed out of RUNOPS').waitFor()
+        assert.deepEqual(submissions, ['finish-hosted-sign-in', 'sign-out'])
+        assert.deepEqual(unexpected, [])
+        assert.deepEqual(errors, [])
+        console.log(`Verified actual auth routes in ${device} ${theme}, including sign-out confirmation and clipboard fallback.`)
+      } finally {
+        finishCallback()
+        await context.close()
+      }
+    }
+  }
 }
 
 async function startBuiltWorkspace() {

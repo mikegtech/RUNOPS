@@ -1,6 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { useEffect, useRef } from 'react'
 import type { SessionView } from '../experience'
+import { OperatorAccessLayout } from '../operator/access-layout'
 import { operatorPath, updateOperatorSession } from '../operator/session'
 
 export const Route = createFileRoute('/auth/complete')({
@@ -20,5 +21,7 @@ function CompleteSignIn() {
       else failed()
     }).catch(failed)
   }, [])
-  return <main className="operator-alert"><h1>Completing operator sign-in</h1><p role="status">Checking your workspace access.</p></main>
+  return <OperatorAccessLayout icon="security" label="Returning to RUNOPS" title="Checking your workspace access…"
+    description="Your organization has returned you to RUNOPS. We’re checking your session, assignment, and requested destination."
+    progress="Checking identity and assignment" />
 }
