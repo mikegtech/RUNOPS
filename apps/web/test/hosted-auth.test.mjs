@@ -133,6 +133,8 @@ test('returns to a workspace destination and only opens the investigation in the
   const investigation = '/workspace/investigations/assigned-case'
   assert.equal(authorizedReturnPath('/workspace/settings'), '/workspace/settings')
   assert.equal(authorizedReturnPath(investigation, 'assigned-case'), investigation)
+  assert.equal(authorizedReturnPath(investigation, ['another-assignment', 'assigned-case']), investigation)
+  assert.equal(authorizedReturnPath(investigation, ['another-assignment']), '/workspace/investigations')
   assert.equal(authorizedReturnPath(investigation, 'different-case'), '/workspace/investigations')
   assert.equal(authorizedReturnPath(investigation), '/workspace/investigations')
   for (const path of [undefined, 'https://example.test', '//example.test', '/workspace/auth/complete', '/workspace/api/experience',

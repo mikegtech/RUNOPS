@@ -73,16 +73,25 @@ function exactHttps(value: unknown): value is string {
 
 const subjectPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 
-function oauthBinding(value: unknown, quickReadOnly: boolean): QuickBinding | undefined {
+export function connectorBinding(value: unknown, quickReadOnly: boolean): Omit<QuickBinding, 'subject'> | undefined {
   const item = record(value)
   if (!item) return
-  const { issuer, clientId, audience, scope, subject, redirectUri } = item
+  const { issuer, clientId, audience, scope, redirectUri } = item
   if (!exactHttps(issuer) || !/^https:\/\/(?:issuer-)?cognito-idp\.us-east-1\.amazonaws\.com\/us-east-1_[A-Za-z0-9]+$/.test(issuer)
     || !reference(clientId) || !exactHttps(audience) || !exactHttps(redirectUri)
     || typeof scope !== 'string' || (!/^[A-Za-z0-9:/._-]{1,250}\/read$/.test(scope)
-      && !(quickReadOnly && scope === 'runops-investigations/invoke'))
-    || typeof subject !== 'string' || !subjectPattern.test(subject)) return
-  return { issuer, clientId, audience, scope, subject, redirectUri }
+      && !(quickReadOnly && scope === 'runops-investigations/invoke'))) return
+  return { issuer, clientId, audience, scope, redirectUri }
+}
+
+export function oauthBinding(value: unknown, quickReadOnly: boolean): QuickBinding | undefined {
+  const connector = connectorBinding(value, quickReadOnly)
+  const subject = record(value)?.subject
+  if (connector && isCognitoSubject(subject)) return { ...connector, subject }
+}
+
+export function isCognitoSubject(value: unknown): value is string {
+  return typeof value === 'string' && subjectPattern.test(value)
 }
 
 export async function loadWorkspace(): Promise<WorkspaceConfig | undefined> {
@@ -135,7 +144,7 @@ export async function loadWorkspace(): Promise<WorkspaceConfig | undefined> {
   }
 }
 
-function scopedProjection(value: unknown, input: StartInvestigation): InvestigationView | undefined {
+export function scopedProjection(value: unknown, input: Pick<StartInvestigation, 'investigationId' | 'targetRef'>): InvestigationView | undefined {
   const item = record(value)
   if (!item || item.investigationId !== input.investigationId || item.targetRef !== input.targetRef
     || typeof item.status !== 'string' || !caseStatuses.includes(item.status) || !Array.isArray(item.evidence)
@@ -164,13 +173,22 @@ function scopedProjection(value: unknown, input: StartInvestigation): Investigat
     }
     if (proposed.explanationOrigin === 'runops_normalized') recommendation.explanationOrigin = 'runops_normalized'
   }
-  if (item.status === 'recommendation_ready' && (!recommendation
-    || !evidenceSources.every(source => evidence.some(entry => entry.source === source && recommendation.evidenceIds.includes(entry.evidenceId))))) {
-    return { investigationId: input.investigationId, targetRef: input.targetRef, status: 'blocked', evidence }
+  const allSourcesCited = evidenceSources.every(source => evidence.some(entry => entry.source === source
+    && recommendation?.evidenceIds.includes(entry.evidenceId)))
+  const status = item.status === 'recommendation_ready' && !allSourcesCited ? 'blocked' : item.status
+  if (status === 'blocked') {
+    const missing = evidenceSources.filter(source => !evidence.some(entry => entry.source === source))
+    recommendation = {
+      investigationId: input.investigationId,
+      disposition: 'ask_for_evidence',
+      explanationOrigin: 'runops_normalized',
+      explanation: missing.length ? `Evidence unavailable from ${missing.join(', ')}.` : 'A recommendation with verified citations is unavailable.',
+      evidenceIds: evidence.map(entry => entry.evidenceId),
+    }
   }
   return {
     investigationId: input.investigationId, targetRef: input.targetRef,
-    status: item.status as InvestigationView['status'], evidence, recommendation,
+    status: status as InvestigationView['status'], evidence, recommendation,
   }
 }
 

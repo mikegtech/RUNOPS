@@ -63,6 +63,7 @@ export function OperatorApp() {
   const navigate = useNavigate()
   const localPath = path === operatorBase.slice(0, -1) ? '/' : path.startsWith(operatorBase) ? path.slice(operatorBase.length - 1) : path
   const location = pathLocation(localPath)
+  const caseId = location?.section === 'investigations' ? location.record : undefined
 
   const invalidateSession = useCallback((scope?: string) => {
     if (scope && activeScope.current !== scope) return
@@ -79,13 +80,13 @@ export function OperatorApp() {
     const controller = new AbortController()
     const captured = revision.current
     setLoopback(window.location.hostname === 'localhost')
-    experienceRequest<SessionView>(undefined, controller.signal).then(result => {
+    experienceRequest<SessionView>(undefined, controller.signal, caseId).then(result => {
       if (!controller.signal.aborted && captured === revision.current) adoptSession(result)
     }).catch(() => {
       if (!controller.signal.aborted && captured === revision.current) setError('The operator workspace is unavailable.')
     })
     return () => controller.abort()
-  }, [authEpoch, adoptSession])
+  }, [authEpoch, adoptSession, caseId])
 
   const live = session?.signedIn && !session.preview && session.quickAvailable !== false
   useEffect(() => {
@@ -96,7 +97,7 @@ export function OperatorApp() {
       const active = new AbortController()
       const captured = revision.current
       controller = active
-      experienceRequest<SessionView>(undefined, active.signal).then((result) => {
+      experienceRequest<SessionView>(undefined, active.signal, caseId).then((result) => {
         if (!active.signal.aborted && captured === revision.current) adoptSession(result)
       }).catch(() => {
         if (!active.signal.aborted && captured === revision.current) setSession(prior => prior?.signedIn ? { ...prior, workspace: undefined } : prior)
@@ -106,7 +107,7 @@ export function OperatorApp() {
       clearInterval(timer)
       controller?.abort()
     }
-  }, [session?.signedIn, busy, authEpoch, adoptSession])
+  }, [session?.signedIn, busy, authEpoch, adoptSession, caseId])
 
   async function signIn(preview: boolean, event?: FormEvent<HTMLFormElement>) {
     event?.preventDefault()
@@ -181,7 +182,8 @@ export function OperatorApp() {
     projectionKey={JSON.stringify(workspace ? [workspace.investigation, workspace.retainedInvestigation] : null)}
     navigate={target => { void navigate({ to: routePath(target) }) }} url={target => operatorPath(routePath(target))}
     signOut={session?.signedIn ? signOut : undefined}
-    assistant={props => <QuickAssistant {...props} workspace={workspace} available={Boolean(live)} busy={busy} onReady={onReady}
+    assistant={props => <QuickAssistant {...props} key={session?.signedIn && session.hosted ? JSON.stringify([caseId, caseId === workspace?.investigation?.view.investigationId && workspace?.guidedRead]) : 'local'}
+      hosted={Boolean(session?.signedIn && session.hosted)} caseId={caseId} workspace={workspace} available={Boolean(live)} busy={busy} onReady={onReady}
       learningScope={learningScope} isScopeCurrent={isScopeCurrent} invalidateSession={invalidateSession} />}>
     {error && <p role="alert" className="operator-alert">{error}</p>}
     {retryLogout && <Button disabled={busy} onClick={() => { void signOut() }}>Finish signing out</Button>}

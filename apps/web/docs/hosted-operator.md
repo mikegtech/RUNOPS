@@ -29,9 +29,10 @@ RUNOPS revokes its durable session before requesting Cognito managed logout. Rep
 
 ## Qualification
 
-Verify assigned and alternate workforce accounts, exact callbacks, cross-tab logout, and expiry before enabling hosted Quick. Qualify fixed-agent rendering, SDK `CONTENT_LOADED`, a visible owner-approved answer, and exactly one matching scoped backend and telemetry receipt as separate observations. Hosted case display, prompt staging and the app MCP route are unavailable pending an independently verified same-owner binding for the separate connector. The native boss connector and its historical receipts qualify only that existing path.
+Verify assigned and alternate workforce accounts, exact callbacks, cross-tab logout, and expiry before enabling hosted Quick. Qualify fixed-agent rendering, SDK `CONTENT_LOADED`, a visible owner-approved answer, and exactly one matching scoped backend and telemetry receipt as separate observations. For the guided drawer, qualify the separate same-owner connector and [the two-case release checks](how-to-assign-the-next-investigation.md#qualify-two-cases-on-an-unchanged-release). The workspace does not expose an app MCP route. The native boss connector and its historical receipts qualify only that existing path.
 
 ## Related
 
+- [Guided investigation reads](showcase-retained-reader.md)
 - [Quick development and verification](quick-development.md)
 - [Integration contract](../../../docs/integration-contract.md)

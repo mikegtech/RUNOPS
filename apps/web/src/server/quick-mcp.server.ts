@@ -1,5 +1,5 @@
 import { createRemoteJWKSet, errors, jwtVerify } from 'jose'
-import { loadWorkspace, readBoundInvestigation, record, startBoundInvestigation, type QuickBinding } from './workspace.server.ts'
+import { isCognitoSubject, loadWorkspace, readBoundInvestigation, record, startBoundInvestigation, type QuickBinding } from './workspace.server.ts'
 
 const protocolVersion = '2025-03-26'
 const inputSchema = {
@@ -36,7 +36,7 @@ function verificationDenial(error: unknown): BearerDenial {
   return 'token_verification'
 }
 
-export async function authorizeQuickBearer(bearer: string | null | undefined, binding: QuickBinding,
+export async function authorizeQuickBearer(bearer: string | null | undefined, binding: Omit<QuickBinding, 'subject'> & { subject?: string },
   { allowMissingAudience = false, onDenied }: {
     allowMissingAudience?: boolean
     onDenied?: (reason: BearerDenial) => void
@@ -56,11 +56,12 @@ export async function authorizeQuickBearer(bearer: string | null | undefined, bi
       issuer, subject, algorithms: ['RS256'], requiredClaims: ['exp', 'iat'],
       ...(allowMissingAudience ? {} : { audience }),
     })
+    if (!isCognitoSubject(payload.sub)) return deny('subject_mismatch')
     if (payload.aud !== undefined && payload.aud !== audience) return deny('audience_mismatch')
     if (payload.client_id !== clientId) return deny('client_mismatch')
     if (payload.token_use !== 'access') return deny('token_type')
     if (typeof payload.scope !== 'string' || !payload.scope.split(' ').includes(scope)) return deny('scope_mismatch')
-    return subject
+    return payload.sub
   } catch (error) {
     return deny(verificationDenial(error))
   }

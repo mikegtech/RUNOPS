@@ -131,11 +131,11 @@ function workspacePath(value: unknown) {
   } catch { return root }
 }
 
-export function authorizedReturnPath(requested: unknown, assignedInvestigationId?: string) {
+export function authorizedReturnPath(requested: unknown, assigned: string | readonly string[] = []) {
   const path = workspacePath(requested)
   const investigations = hostedPrefix + '/investigations'
-  if (path.startsWith(investigations + '/') && (!assignedInvestigationId
-    || path !== investigations + '/' + encodeURIComponent(assignedInvestigationId))) return investigations
+  const ids = typeof assigned === 'string' ? [assigned] : assigned
+  if (path.startsWith(investigations + '/') && !ids.some(id => path === investigations + '/' + encodeURIComponent(id))) return investigations
   return path
 }
 

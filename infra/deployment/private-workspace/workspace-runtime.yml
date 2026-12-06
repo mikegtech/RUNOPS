@@ -62,6 +62,43 @@ Parameters:
     Default: ''
     NoEcho: true
     AllowedPattern: '(^$|^[0-9]{12}$)'
+  GuidedReadEnabled:
+    Type: String
+    Default: '0'
+    AllowedValues: ['0', '1']
+  ShowcaseReadConfig:
+    Type: String
+    Default: ''
+    NoEcho: true
+    MaxLength: 1200
+  ShowcaseCaseTable:
+    Type: String
+    Default: ''
+    AllowedPattern: '(^$|^runops-private-[A-Za-z0-9_.-]{1,80}$)'
+  ShowcaseCasePartition:
+    Type: String
+    Default: ''
+    NoEcho: true
+    AllowedPattern: '[A-Za-z0-9_.:#-]{0,256}'
+  ShowcaseCaseReaderRole:
+    Type: String
+    Default: ''
+    NoEcho: true
+    AllowedPattern: '(^$|^arn:aws:iam::[0-9]{12}:role/runops-private-case-reader-[A-Za-z0-9_-]{1,36}$)'
+  QuickEmbedRole:
+    Type: String
+    Default: ''
+    NoEcho: true
+    AllowedPattern: '(^$|^arn:aws:iam::[0-9]{12}:role/runops-quick-embed-[A-Za-z0-9_-]{1,38}$)'
+  QuickFixedAgent:
+    Type: String
+    Default: ''
+    NoEcho: true
+    AllowedPattern: '[A-Za-z0-9_-]{0,128}'
+  QuickFrameOrigin:
+    Type: String
+    Default: ''
+    AllowedPattern: '(^$|^https://[A-Za-z0-9.-]+$)'
 Rules:
   HostedSignInRequiresExactInputs:
     RuleCondition: !Equals [!Ref HostedSignInEnabled, '1']
@@ -75,6 +112,20 @@ Rules:
           - !Not [!Equals [!Ref HostedOperators, '']]
           - !Not [!Equals [!Ref BossQuickAccountId, '']]
         AssertDescription: Supply the exact Cognito client, provider, and approved immutable operator map.
+  GuidedReadRequiresExactInputs:
+    RuleCondition: !Equals [!Ref GuidedReadEnabled, '1']
+    Assertions:
+      - Assert: !And
+          - !Equals [!Ref HostedSignInEnabled, '1']
+          - !Not [!Equals [!Ref ShowcaseReadConfig, '']]
+          - !Not [!Equals [!Ref ShowcaseCaseTable, '']]
+          - !Not [!Equals [!Ref ShowcaseCaseTable, !Ref SessionTableName]]
+          - !Not [!Equals [!Ref ShowcaseCasePartition, '']]
+          - !Not [!Equals [!Ref ShowcaseCaseReaderRole, '']]
+          - !Not [!Equals [!Ref QuickEmbedRole, '']]
+          - !Not [!Equals [!Ref QuickFixedAgent, '']]
+          - !Not [!Equals [!Ref QuickFrameOrigin, '']]
+        AssertDescription: Supply the approved hosted identity, reader and registered Quick embed inputs.
 Resources:
   SessionTable:
     Type: AWS::DynamoDB::Table
@@ -126,7 +177,15 @@ Resources:
           RUNOPS_COGNITO_CLIENT_ID: !Ref CognitoClient
           RUNOPS_COGNITO_PROVIDER: !Ref CognitoProvider
           RUNOPS_QUICK_ACCOUNT_ID: !Ref BossQuickAccountId
-          RUNOPS_HOSTED_QUICK_EMBED: '0'
+          RUNOPS_HOSTED_QUICK_EMBED: !Ref GuidedReadEnabled
+          RUNOPS_QUICK_EMBED_ROLE_ARN: !Ref QuickEmbedRole
+          RUNOPS_QUICK_FIXED_AGENT_ID: !Ref QuickFixedAgent
+          RUNOPS_QUICK_FRAME_ORIGIN: !Ref QuickFrameOrigin
+          RUNOPS_SHOWCASE_READ_ENABLED: !Ref GuidedReadEnabled
+          RUNOPS_SHOWCASE_READ_CONFIG: !Ref ShowcaseReadConfig
+          RUNOPS_SHOWCASE_CASE_TABLE: !Ref ShowcaseCaseTable
+          RUNOPS_SHOWCASE_CASE_PARTITION: !Ref ShowcaseCasePartition
+          RUNOPS_SHOWCASE_CASE_READER_ROLE_ARN: !Ref ShowcaseCaseReaderRole
       Tags:
         - {Key: Project, Value: RUNOPS}
         - {Key: Environment, Value: showcase-private}

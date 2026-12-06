@@ -115,6 +115,22 @@ function OperatorInvestigations({ session, record }: { session: SignedSession; r
   const { ask } = useProduct()
   const workspace = session.workspace
   if (session.preview) return <PreviewReservations initial={session.investigations} />
+  if (session.hosted) {
+    const ids = workspace?.assignedInvestigationIds ?? []
+    const selected = workspace?.investigation
+    if (record && !ids.includes(record)) return <UnavailableRecord section="investigations" />
+    if (record) return <>
+      <PageHeading title={`Investigation ${record}`} description="Review the assigned investigation and its evidence." detail
+        tools={workspace?.guidedRead && selected?.view.investigationId === record
+          ? <Button icon="assistant" onClick={() => ask()}>Ask about this investigation</Button> : undefined} />
+      {selected?.view.investigationId === record ? <InvestigationPanel investigation={selected} />
+        : <p role="status">Investigation evidence is unavailable or still loading.</p>}
+    </>
+    return <><PageHeading title="Investigations" description="Choose an investigation assigned to you." />
+      <Panel title="Assigned investigations">{ids.length ? ids.map(id => <RecordLink key={id} section="investigations" record={id}
+        title={id} subtitle="Open investigation" icon="investigate" />) : <p>No investigations are assigned to you.</p>}</Panel>
+    </>
+  }
   if (record && record !== workspace?.investigation?.view.investigationId) return <UnavailableRecord section="investigations" />
   return <><PageHeading title={record ? 'Scoped investigation' : 'Investigations'} description="Owner-bound managed evidence and recommendations."
     detail={Boolean(record)} tools={<Button icon="assistant" onClick={() => ask()}>Ask assistant</Button>} />
@@ -132,7 +148,7 @@ function InvestigationPanel({ investigation }: { investigation: WorkspaceInvesti
     : source === 'managed_bma' ? 'Managed investigation evidence' : 'Managed investigation status'
   return <Panel title={title} action={<Badge>{sourceOf(investigation)}</Badge>}>
     <div className="tags"><Badge>{view.status.replaceAll('_', ' ')}</Badge><span className="mono">{view.investigationId}</span></div>
-    {observedAt && <p className="meta">{source === 'retained_live_bma' ? 'Retained live BMA receipt' : 'Fresh managed investigation'} · {utc(observedAt)}</p>}
+    {observedAt && <p className="meta">{source === 'retained_live_bma' ? 'Retained live BMA receipt' : 'Fresh managed investigation'} · <time dateTime={observedAt}>{observedAt}</time></p>}
     {source !== 'unavailable' && <Facts values={[[ 'Provider', 'Bedrock Managed Agents' ], ['Model', 'openai.gpt-5.6-luna']]} />}
     {execution === 'accepted' && <p>The managed investigation is queued.</p>}
     {execution === 'collecting' && <p>The managed agent is collecting evidence.</p>}
@@ -141,8 +157,8 @@ function InvestigationPanel({ investigation }: { investigation: WorkspaceInvesti
     {source === 'unavailable' && !execution && <p>Verified investigation evidence is unavailable.</p>}
     {view.recommendation && <Callout title="RUNOPS recommendation summary · Advisory">{view.recommendation.explanation}</Callout>}
     {view.evidence.map(item => <RecordButton key={item.evidenceId} title={sources[item.source]}
-      subtitle={item.summary + ' · ' + utc(item.observedAt)} tone="blue" onClick={() => dialog(sources[item.source],
-        <Facts one values={[[ 'Evidence', item.summary ], ['Observed', utc(item.observedAt)], ['Source revision', item.sourceRevision ?? 'Unavailable']]} />,
+      subtitle={item.summary + ' · ' + item.observedAt} tone="blue" onClick={() => dialog(sources[item.source],
+        <Facts one values={[[ 'Evidence', item.summary ], ['Observed', <time dateTime={item.observedAt}>{item.observedAt}</time>], ['Source revision', item.sourceRevision ?? 'Unavailable']]} />,
         { evidence: { id: item.evidenceId, source: item.source, label: sources[item.source] } })} />)}
   </Panel>
 }

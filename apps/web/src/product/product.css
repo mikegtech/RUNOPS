@@ -1572,6 +1572,11 @@ dialog::backdrop {
   border-top: 1px solid var(--line);
   background: var(--surface);
 }
+.investigation-questions button {
+  max-width: 100%;
+  min-height: 44px;
+  line-height: 1.35;
+}
 .composer form {
   display: flex;
   align-items: flex-end;

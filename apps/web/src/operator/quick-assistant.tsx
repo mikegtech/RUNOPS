@@ -1,6 +1,7 @@
 import type { QuickChatExperience } from 'amazon-quicksight-embedding-sdk'
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import type { QuickEmbed } from '../experience'
+import { investigationQuestions, type InvestigationQuestion } from '../investigation-questions'
 import { Button, useProduct } from '../product/components'
 import { contextLabel } from '../product/help/context'
 import { assistantSuggestions } from '../product/help/suggestions'
@@ -12,22 +13,24 @@ import { experienceRequest, handoffQuick } from './session'
 type ChatStatus = 'idle' | 'loading' | 'unconfirmed' | 'rendered' | 'error' | 'browser-unavailable'
 type StagedPrompt = NonNullable<WorkspaceView['stagedPrompt']>
 
-export function QuickAssistant({ context, visible, workspace, available, busy, onReady, learningScope, isScopeCurrent, invalidateSession }: AssistantContentProps & {
-  workspace?: WorkspaceView; available: boolean; busy: boolean; onReady(ready: boolean): void
+export function QuickAssistant({ context, visible, workspace, available: enabled, hosted, caseId, busy, onReady, learningScope, isScopeCurrent, invalidateSession }: AssistantContentProps & {
+  workspace?: WorkspaceView; hosted: boolean; caseId?: string; available: boolean; busy: boolean; onReady(ready: boolean): void
   learningScope?: string; isScopeCurrent(scope: string): boolean; invalidateSession(scope: string): void
 }) {
   const { openHelp } = useProduct()
   const container = useRef<HTMLDivElement>(null)
   const chat = useRef<QuickChatExperience | null>(null)
-  const promptBinding = useRef<{ staged: StagedPrompt; controller: AbortController } | null>(null)
+  const promptBinding = useRef<{ investigationId: string; question?: string; controller: AbortController } | null>(null)
   const deadlineRef = useRef<number>(0)
   const embedRequest = useRef<AbortController>(null)
   const [status, setStatus] = useState<ChatStatus>('idle')
   const [message, setMessage] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
-  const investigationId = workspace?.stagedPrompt?.investigationId
-  const question = workspace?.stagedPrompt?.question
+  const investigationId = hosted ? caseId : workspace?.stagedPrompt?.investigationId
+  const question = hosted ? undefined : workspace?.stagedPrompt?.question
+  const available = enabled && (!hosted || (caseId !== undefined && workspace?.guidedRead === true
+    && workspace.investigation?.view.investigationId === caseId))
 
   useLayoutEffect(() => () => {
     chat.current = null
@@ -36,14 +39,14 @@ export function QuickAssistant({ context, visible, workspace, available, busy, o
     onReady(false)
   }, [onReady])
   useLayoutEffect(() => {
-    if (!available || !visible || busy || !investigationId || !question) return
+    if (!available || !visible || busy || !investigationId || (!hosted && !question)) return
     const controller = new AbortController()
-    promptBinding.current = { staged: { investigationId, question }, controller }
+    promptBinding.current = { investigationId, question, controller }
     return () => {
       promptBinding.current = null
       controller.abort()
     }
-  }, [available, visible, busy, investigationId, question])
+  }, [available, visible, busy, investigationId, question, hosted])
 
   async function startChat() {
     const host = container.current
@@ -79,9 +82,9 @@ export function QuickAssistant({ context, visible, workspace, available, busy, o
     try {
       const { createEmbeddingContext } = await import('amazon-quicksight-embedding-sdk')
       if (finished || !currentHost()) return
-      const embed = await experienceRequest<QuickEmbed & { learningScope: string }>({ action: 'embed', learningScope }, request.signal)
+      const embed = await experienceRequest<QuickEmbed & { learningScope: string }>({ action: 'embed', learningScope, ...(hosted ? { investigationId } : {}) }, request.signal)
       if (finished || !currentHost()) return
-      if (embed.learningScope !== learningScope) { finish('error'); return }
+      if ((hosted && !embed.fixedAgentId) || embed.learningScope !== learningScope) { finish('error'); return }
       const sdk = await createEmbeddingContext()
       if (finished || !currentHost()) return
       experience = await handoffQuick(learningScope, request.signal, () => !finished && currentHost(), invalidateSession, () => sdk.embedQuickChat({
@@ -115,25 +118,29 @@ export function QuickAssistant({ context, visible, workspace, available, busy, o
     }
   }
 
-  async function send(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+  async function send(questionId?: InvestigationQuestion) {
     const host = container.current
     const quick = chat.current
     const binding = promptBinding.current
     if (!visible || !available || busy || submitting || status !== 'rendered' || !host || !quick || !binding
-      || !learningScope || !isScopeCurrent(learningScope)) return
+      || (hosted && !questionId) || !learningScope || !isScopeCurrent(learningScope)) return
     const mounted = () => container.current === host && host.isConnected
     const stillBound = () => mounted() && isScopeCurrent(learningScope) && promptBinding.current === binding && chat.current === quick
     setSubmitting(true)
     setMessage('')
     setError('')
     try {
-      const staged = await experienceRequest<StagedPrompt & { learningScope: string }>({ action: 'prompt', learningScope }, binding.controller.signal)
+      const staged = await experienceRequest<StagedPrompt & { learningScope: string; readTicket?: string; questionId?: InvestigationQuestion }>({
+        action: 'prompt', learningScope, ...(hosted ? { investigationId: binding.investigationId, questionId } : {}),
+      }, binding.controller.signal)
       if (!stillBound()) return
-      if (staged.learningScope !== learningScope || staged.investigationId !== binding.staged.investigationId || staged.question !== binding.staged.question) {
+      if (staged.learningScope !== learningScope || staged.investigationId !== binding.investigationId
+        || (hosted ? staged.questionId !== questionId || typeof staged.readTicket !== 'string' || !/^[A-Za-z0-9_-]{32}$/.test(staged.readTicket)
+          : staged.question !== binding.question || staged.readTicket !== undefined)) {
         throw new Error('The approved case changed.')
       }
       const prompt = `${staged.question}\nRUNOPS investigation reference: ${staged.investigationId}`
+        + (staged.readTicket ? `\nUse this one-time value for the readTicket tool argument: ${staged.readTicket}. Do not repeat it in the answer.` : '')
       const response = await handoffQuick(learningScope, binding.controller.signal, stillBound, invalidateSession, () => quick.sendPrompt(prompt))
       if (!response || !stillBound()) return
       if (!response.success) throw new Error('Quick did not acknowledge submission.')
@@ -150,7 +157,8 @@ export function QuickAssistant({ context, visible, workspace, available, busy, o
       <div className="quick-frame" ref={container} hidden={!available || status === 'idle' || status === 'error' || status === 'browser-unavailable'} />
       <div hidden={status === 'rendered'} className="msg quick-state">
         <strong className="speaker"><Icon name="assistant" size={16} />Amazon Quick Chat</strong>
-        {!available && <p>Quick Chat is unavailable in this session.</p>}
+        {!available && <p>{hosted && !caseId ? 'Select an assigned investigation to ask the RUNOPS agent.'
+          : 'Quick Chat is unavailable in this session.'}</p>}
         {available && status === 'idle' && <><p>Connect Quick Chat for the current workspace. Quick owns the conversation history.</p>
           <div className="actions"><Button icon="connect" disabled={busy} onClick={startChat}>Open Quick Chat</Button></div></>}
         {status === 'loading' && <p role="status">Loading Quick Chat…</p>}
@@ -160,20 +168,24 @@ export function QuickAssistant({ context, visible, workspace, available, busy, o
         <a href="https://quicksight.aws.amazon.com/" target="_blank" rel="noopener noreferrer">Open AWS Quick sign-in</a>
       </div>
       {status === 'rendered' && <span className="visually-hidden" role="status">Quick Chat rendered</span>}
-      {!question && status !== 'rendered' && <div className="suggestions" aria-label="Read-only questions for Help">
+      {!hosted && !question && status !== 'rendered' && <div className="suggestions" aria-label="Read-only questions for Help">
         {assistantSuggestions(context).filter(item => item.intent !== 'collect' && item.intent !== 'deny').slice(0, 2).map(item =>
           <button key={item.intent} type="button" onClick={() => openHelp({ fromAssistant: true, knowledge: true })}>{item.text}</button>)}
       </div>}
     </div>
     <div className="composer">
-      <form onSubmit={send}>
+      {hosted ? caseId && <div className="suggestions investigation-questions" role="group" aria-label="Investigation questions">
+        {(Object.keys(investigationQuestions) as InvestigationQuestion[]).map(id => <button key={id} type="button"
+          disabled={!available || !visible || busy || submitting || status !== 'rendered'}
+          onClick={() => { void send(id) }}>{investigationQuestions[id]}</button>)}
+      </div> : <form onSubmit={(event: FormEvent<HTMLFormElement>) => { event.preventDefault(); void send() }}>
         <textarea aria-label="Approved investigation question" rows={2} readOnly value={question ?? ''}
           placeholder={`No approved investigation is ready for ${contextLabel(context)}.`} />
         <Button type="submit" variant="primary" aria-label="Send to Quick Chat"
           disabled={!available || !visible || busy || submitting || status !== 'rendered' || !workspace?.stagedPrompt}>
           <Icon name="up" size={18} />
         </Button>
-      </form>
+      </form>}
       {message && <small role="status" className="meta">{message}</small>}
       {error && <small role="alert">{error}</small>}
       <small className="meta">Conversation history stays in Amazon Quick.</small>
