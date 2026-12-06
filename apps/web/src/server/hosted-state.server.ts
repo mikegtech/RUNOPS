@@ -11,7 +11,7 @@ export interface HostedStateRecord<T> {
 export interface HostedState {
   read<T>(key: string): Promise<HostedStateRecord<T> | undefined>
   put<T>(key: string, next: HostedStateRecord<T>, revision?: string): Promise<boolean>
-  remove(key: string, revision?: string): Promise<boolean>
+  remove(key: string, revision?: string, activeAt?: number): Promise<boolean>
 }
 
 export function stateKey(kind: 'login' | 'session' | 'showcase-read', token: string) {

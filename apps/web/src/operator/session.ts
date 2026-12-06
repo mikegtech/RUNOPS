@@ -1,7 +1,7 @@
 export const operatorBase = import.meta.env.BASE_URL
 export const operatorPath = (path = '') => operatorBase + path.replace(/^\//, '')
 
-export async function experienceRequest<T>(input?: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+export async function experienceRequest<T>(input?: Record<string, unknown>, signal?: AbortSignal, investigationId?: string): Promise<T> {
   const body = input ? JSON.stringify(input) : undefined
   const headers = new Headers()
   if (body !== undefined) {
@@ -11,7 +11,8 @@ export async function experienceRequest<T>(input?: Record<string, unknown>, sign
       headers.set('x-amz-content-sha256', Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join(''))
     }
   }
-  const response = await fetch(operatorPath('api/experience'), { method: body === undefined ? 'GET' : 'POST', headers, body, signal })
+  const query = body === undefined && investigationId ? '?' + new URLSearchParams({ investigationId }) : ''
+  const response = await fetch(operatorPath('api/experience') + query, { method: body === undefined ? 'GET' : 'POST', headers, body, signal })
   const result = await response.json()
   if (!response.ok) throw new Error(result.error || 'RUNOPS is unavailable.')
   return result

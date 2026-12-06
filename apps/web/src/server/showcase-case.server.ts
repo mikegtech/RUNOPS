@@ -1,91 +1,90 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import type { WorkspaceInvestigation, WorkspaceView } from '../workspace'
-import { quickUserInAccount, type HostedIdentity } from './hosted-auth.server.ts'
+import { investigationQuestions, type InvestigationQuestion } from '../investigation-questions.ts'
+import type { WorkspaceInvestigation } from '../workspace'
 import { stateKey, validShowcaseTicket, type HostedState } from './hosted-state.server.ts'
-import { hostedCaseReceipt } from './showcase-receipt.server.ts'
-import { approvedQuestion, oauthBinding, record, scopedProjection, type QuickBinding } from './workspace.server.ts'
+import type { ShowcaseRecords } from './showcase-receipt.server.ts'
+import { connectorBinding, record, scopedProjection } from './workspace.server.ts'
 
-const readQuestion = 'Use the RUNOPS Investigations connector once for the assigned retained investigation. Return its status, source, original observation time, evidence references with their observation times, and the read receipt. If the read fails, report that and stop.'
-const ref = /^[A-Za-z0-9_-]{1,80}$/
 const maxAssignmentMs = 24 * 60 * 60 * 1000
 const ticketMs = 90_000
 
-export type ShowcaseAssignment = {
-  grantId: string; operator: HostedIdentity; webClientId: string; connector: QuickBinding; fixedAgentId: string; gatewayId: string
-  caseKey: string; investigationId: string; targetRef: string; retainedOwnerSubject: string; receiptSha256: string
-  approvedAt: number; expiresAt: number
+type Assignment = { investigationId: string; grantId: string; approvedAt: number; expiresAt: number }
+export type SessionLease = { key: string; revision: string; expiresAt: number }
+type ReadPermit = { issuer: string; subject: string; investigationId: string; assignment: Assignment; session: SessionLease }
+
+export function investigationReference(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(value) && !/^\d{12}$/.test(value)
 }
 
-type ReadPermit = { grantId: string; scope: string }
-type ReceiptSource = () => Promise<string | undefined>
-
-function isRef(value: unknown): value is string {
-  return typeof value === 'string' && ref.test(value) && !/^\d{12}$/.test(value)
-}
-
-function active(assignment: Pick<ShowcaseAssignment, 'approvedAt' | 'expiresAt'>, now: number) {
-  return Number.isSafeInteger(assignment.approvedAt) && Number.isSafeInteger(assignment.expiresAt)
-    && assignment.approvedAt <= now && now < assignment.expiresAt && assignment.expiresAt - assignment.approvedAt <= maxAssignmentMs
-}
-
-export function showcaseAssignment(env = process.env, now = Date.now()): ShowcaseAssignment | undefined {
+export function showcaseReadConfig(env = process.env) {
   if (env.RUNOPS_SHOWCASE_READ_ENABLED !== '1') return
   try {
-    const item = record(JSON.parse(env.RUNOPS_SHOWCASE_READ_ASSIGNMENT ?? 'null'))
-    const principal = record(item?.operator)
-    const connector = oauthBinding(item?.connector, true)
-    if (!item || !connector || !principal) return
-    const { grantId, webClientId, fixedAgentId, gatewayId, caseKey, investigationId, targetRef, retainedOwnerSubject, receiptSha256 } = item
-    if (!isRef(grantId) || !isRef(webClientId) || webClientId === connector.clientId || !isRef(fixedAgentId) || !isRef(gatewayId)
-      || !isRef(caseKey) || !isRef(investigationId) || !isRef(targetRef) || !isRef(retainedOwnerSubject)
-      || typeof receiptSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(receiptSha256)
-      || !isRef(principal.owner) || !quickUserInAccount(principal.quickUserArn, env)
-      || principal.issuer !== connector.issuer || principal.subject !== connector.subject
-      || connector.scope !== 'runops-investigations/invoke') return
-    if (typeof item.approvedAt !== 'string' || typeof item.expiresAt !== 'string') return
-    const approvedAt = Date.parse(item.approvedAt)
-    const expiresAt = Date.parse(item.expiresAt)
-    if (!active({ approvedAt, expiresAt }, now)) return
-    return { grantId, operator: { issuer: connector.issuer, subject: connector.subject, owner: principal.owner, quickUserArn: principal.quickUserArn },
-      webClientId, connector, fixedAgentId, gatewayId, caseKey, investigationId, targetRef, retainedOwnerSubject, receiptSha256, approvedAt, expiresAt }
+    const value = record(JSON.parse(env.RUNOPS_SHOWCASE_READ_CONFIG ?? 'null'))
+    const connector = connectorBinding(value?.connector, true)
+    const { webClientId, fixedAgentId, gatewayId } = value ?? {}
+    if (!connector || connector.scope !== 'runops-investigations/invoke' || !investigationReference(webClientId)
+      || webClientId === connector.clientId || !investigationReference(fixedAgentId) || !investigationReference(gatewayId)) return
+    return { connector, webClientId, fixedAgentId, gatewayId }
   } catch {
     return
   }
 }
 
-function permitScope(a: ShowcaseAssignment) {
-  const scope = JSON.stringify([a.operator.issuer, a.operator.subject, a.operator.owner, a.operator.quickUserArn, a.webClientId, a.connector.clientId,
-    a.connector.audience, a.connector.scope, a.connector.redirectUri, a.investigationId, a.caseKey, a.targetRef, a.retainedOwnerSubject,
-    a.fixedAgentId, a.gatewayId, a.receiptSha256, a.approvedAt, a.expiresAt])
-  return createHash('sha256').update(scope).digest('hex')
+const digest = (value: string) => createHash('sha256').update(value, 'utf8').digest('hex')
+
+export function assignmentPrincipalKey(issuer: string, subject: string) {
+  return digest(JSON.stringify([issuer, subject]))
 }
 
-export function ownsShowcaseCase(a: ShowcaseAssignment, principal: HostedIdentity, webClientId: string) {
-  return a.webClientId === webClientId && a.operator.issuer === principal.issuer && a.operator.subject === principal.subject
-    && a.operator.owner === principal.owner && a.operator.quickUserArn === principal.quickUserArn
-}
-
-export async function readShowcaseCase(a: ShowcaseAssignment, read: ReceiptSource = hostedCaseReceipt): Promise<WorkspaceInvestigation | undefined> {
-  if (!active(a, Date.now())) return
+export async function currentAssignments(records: ShowcaseRecords, issuer: string, subject: string): Promise<Assignment[]> {
+  const raw = await records.assignments(assignmentPrincipalKey(issuer, subject))
+  if (!raw) return []
   try {
-    const raw = await read()
-    if (!raw || Buffer.byteLength(raw) > 128 * 1024 || createHash('sha256').update(raw, 'utf8').digest('hex') !== a.receiptSha256) return
-    const receipt = record(JSON.parse(raw))
+    const entries = record(JSON.parse(raw))
+    if (!entries) return []
+    const now = Date.now()
+    return Object.entries(entries).flatMap(([investigationId, entry]) => {
+      const item = record(entry)
+      if (!item || !investigationReference(investigationId) || !investigationReference(item.grantId)
+        || typeof item.approvedAt !== 'string' || typeof item.expiresAt !== 'string') return []
+      const approvedAt = Date.parse(item.approvedAt)
+      const expiresAt = Date.parse(item.expiresAt)
+      if (!(approvedAt <= now && now < expiresAt && expiresAt - approvedAt <= maxAssignmentMs)) return []
+      return [{ investigationId, grantId: item.grantId, approvedAt, expiresAt }]
+    }).sort((left, right) => left.investigationId.localeCompare(right.investigationId))
+  } catch {
+    return []
+  }
+}
+
+export function isCurrentAssignment(assignments: Assignment[], expected: Assignment) {
+  return assignments.some(grant => grant.investigationId === expected.investigationId && grant.grantId === expected.grantId
+    && grant.approvedAt === expected.approvedAt && grant.expiresAt === expected.expiresAt && grant.expiresAt > Date.now())
+}
+
+export async function readShowcaseCase(records: ShowcaseRecords, assignment: Assignment): Promise<WorkspaceInvestigation | undefined> {
+  const { investigationId, approvedAt } = assignment
+  try {
+    const stored = await records.investigation(investigationId)
+    if (!stored || Buffer.byteLength(stored.receiptJson) > 128 * 1024) return
+    const metadata = record(JSON.parse(stored.recordJson))
+    if (!metadata || metadata.investigationId !== investigationId || stored.receiptJson.length === 0
+      || !investigationReference(metadata.caseKey) || !investigationReference(metadata.targetRef)
+      || !investigationReference(metadata.retainedOwnerSubject)
+      || metadata.receiptSha256 !== digest(stored.receiptJson)) return
+    const receipt = record(JSON.parse(stored.receiptJson))
     const input = record(receipt?.input)
     const proof = record(receipt?.proof)
-    const reported = record(proof?.view)
-    if (!active(a, Date.now()) || !receipt || receipt.ownerSubject !== a.retainedOwnerSubject || receipt.caseKey !== a.caseKey
-      || input?.investigationId !== a.investigationId || input.targetRef !== a.targetRef || input.question !== approvedQuestion
-      || !proof || !reported || (reported.status !== 'blocked' && reported.status !== 'recommendation_ready')
+    const original = record(proof?.view)
+    if (!receipt || receipt.ownerSubject !== metadata.retainedOwnerSubject || receipt.caseKey !== metadata.caseKey
+      || input?.investigationId !== investigationId || input.targetRef !== metadata.targetRef || typeof input.question !== 'string' || !input.question.trim()
+      || !proof || !original || (original.status !== 'blocked' && original.status !== 'recommendation_ready')
       || proof.independentlyVerified !== true || typeof proof.observedAt !== 'string' || !/^\d{4}-\d\d-\d\dT/.test(proof.observedAt)
-      || !Number.isFinite(Date.parse(proof.observedAt)) || Date.parse(proof.observedAt) > a.approvedAt) return
-    const projection = scopedProjection(reported, { investigationId: a.investigationId, targetRef: a.targetRef, question: approvedQuestion })
-    if (!projection || projection.status !== reported.status || !Array.isArray(reported.evidence)
-      || projection.evidence.length !== reported.evidence.length
-      || new Set(projection.evidence.map(item => item.evidenceId)).size !== projection.evidence.length
-      || (reported.recommendation !== undefined && !projection.recommendation)) return
-    if (!projection.evidence.length && (projection.status !== 'blocked' || projection.recommendation?.disposition !== 'ask_for_evidence'
-      || projection.recommendation.explanationOrigin !== 'runops_normalized')) return
+      || !(Date.parse(proof.observedAt) <= approvedAt)) return
+    const projection = scopedProjection(original, { investigationId, targetRef: metadata.targetRef })
+    if (!projection || projection.status !== original.status || !Array.isArray(original.evidence)
+      || projection.evidence.length !== original.evidence.length
+      || new Set(projection.evidence.map(item => item.evidenceId)).size !== projection.evidence.length) return
     const { targetRef: _target, ...view } = projection
     return { view, source: 'retained_live_bma', observedAt: proof.observedAt }
   } catch {
@@ -93,29 +92,36 @@ export async function readShowcaseCase(a: ShowcaseAssignment, read: ReceiptSourc
   }
 }
 
-export async function showcaseWorkspace(a: ShowcaseAssignment, principal: HostedIdentity, webClientId: string,
-  quickEnabled: boolean, fixedAgentId: string | undefined, read?: ReceiptSource): Promise<WorkspaceView | undefined> {
-  if (!ownsShowcaseCase(a, principal, webClientId)) return
-  const investigation = await readShowcaseCase(a, read)
-  if (!investigation) return
-  return { fleet: [], investigation,
-    stagedPrompt: quickEnabled && fixedAgentId === a.fixedAgentId ? { investigationId: a.investigationId, question: readQuestion, requiresTicket: true } : undefined }
+export function guidedQuestion(question: InvestigationQuestion) {
+  return investigationQuestions[question] + ' Use the RUNOPS Assigned Investigations connector tool runops-assigned-read___runops_get_investigation exactly once for the supplied investigation reference and ticket.'
+    + ' Answer only from that result. Include its investigation reference, readReceipt, original observation time and the relevant evidence IDs and timestamps.'
+    + ' For blocked cases, use the returned recommendation and name missing evidence. If the read is denied or unavailable, say so and stop.'
 }
 
-export async function issueShowcaseTicket(store: HostedState, a: ShowcaseAssignment) {
+export async function issueShowcaseTicket(store: HostedState, issuer: string, subject: string, assignment: Assignment, session: SessionLease) {
   const now = Date.now()
-  if (!active(a, now)) return
+  const expiresAt = Math.min(now + ticketMs, assignment.expiresAt, session.expiresAt)
+  if (expiresAt - now < 1000) return
   const ticket = randomBytes(24).toString('base64url')
-  const created = await store.put<ReadPermit>(stateKey('showcase-read', ticket), { revision: randomUUID(),
-    expiresAt: Math.min(now + ticketMs, a.expiresAt), value: { grantId: a.grantId, scope: permitScope(a) } })
+  const created = await store.put<ReadPermit>(stateKey('showcase-read', ticket), { revision: randomUUID(), expiresAt,
+    value: { issuer, subject, investigationId: assignment.investigationId, assignment, session } })
   return created ? ticket : undefined
 }
 
-export async function useShowcaseTicket(store: HostedState, a: ShowcaseAssignment, ticket: string) {
-  if (!validShowcaseTicket.test(ticket) || !active(a, Date.now())) return false
+export async function consumeShowcaseRead(store: HostedState, records: ShowcaseRecords, sessionIsCurrent: (lease: SessionLease) => Promise<boolean>,
+  issuer: string, subject: string, investigationId: string, ticket: string) {
+  if (!validShowcaseTicket.test(ticket)) return
   const key = stateKey('showcase-read', ticket)
-  const permit = await store.read<ReadPermit>(key)
-  if (!permit || permit.expiresAt <= Date.now() || !active(a, Date.now())
-    || permit.value.grantId !== a.grantId || permit.value.scope !== permitScope(a)) return false
-  return store.remove(key, permit.revision)
+  const saved = await store.read<ReadPermit>(key)
+  if (!saved || saved.expiresAt <= Date.now()) return
+  const permit = saved.value
+  if (permit.issuer !== issuer || permit.subject !== subject || permit.investigationId !== investigationId) return
+
+  async function authorized() {
+    const [grants, session] = await Promise.all([currentAssignments(records, issuer, subject), sessionIsCurrent(permit.session)])
+    return session && permit.session.expiresAt > Date.now() && isCurrentAssignment(grants, permit.assignment)
+  }
+  if (!await authorized() || !await store.remove(key, saved.revision, Date.now())) return
+  const result = await readShowcaseCase(records, permit.assignment)
+  if (result && saved.expiresAt > Date.now() && await authorized()) return result
 }

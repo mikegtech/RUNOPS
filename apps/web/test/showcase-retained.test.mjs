@@ -1,122 +1,158 @@
 import assert from 'node:assert/strict'
-import { createHash, generateKeyPairSync } from 'node:crypto'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { exportJWK, generateKeyPair, SignJWT } from 'jose'
-import { createShowcaseReadInterceptor, createShowcaseReadTarget, quickProofHeader, quickReadGatewayTool } from '../src/server/quick-gateway.server.ts'
-import { issueShowcaseTicket, readShowcaseCase, showcaseAssignment, showcaseWorkspace, useShowcaseTicket } from '../src/server/showcase-case.server.ts'
-import { readExactReceipt } from '../src/server/showcase-receipt.server.ts'
-import { approvedQuestion } from '../src/server/workspace.server.ts'
+import { createShowcaseReadInterceptor, createShowcaseReadTarget, quickProofHeader, showcaseReadGatewayTool } from '../src/server/quick-gateway.server.ts'
+import { assignmentPrincipalKey, consumeShowcaseRead, currentAssignments, guidedQuestion, issueShowcaseTicket,
+  readShowcaseCase, showcaseReadConfig } from '../src/server/showcase-case.server.ts'
+import { currentSessionLease, dynamoHostedState } from '../src/server/hosted-runtime.server.ts'
+import { dynamoShowcaseRecords } from '../src/server/showcase-receipt.server.ts'
+import { approvedQuestion, scopedProjection } from '../src/server/workspace.server.ts'
+import { quickInvestigationResult } from '../src/server/quick-mcp.server.ts'
+import { stateKey } from '../src/server/hosted-state.server.ts'
 
-const account = '0'.repeat(12)
 const issuer = 'https://cognito-idp.us-east-1.amazonaws.com/us-east-1_ReadFixture'
 const subject = '74189803-5b6a-4cc1-9636-2638eaef167e'
 const other = '56649235-a694-48d6-9ed3-94cad1e3beb7'
-const operator = { issuer, subject, owner: 'assigned-fixture', quickUserArn: `arn:aws:quicksight:us-east-1:${account}:user/default/fictional` }
-const connector = { issuer, subject, clientId: 'connector-fixture', audience: 'https://connector.example.test/mcp',
+const connector = { issuer, clientId: 'connector-fixture', audience: 'https://connector.example.test/mcp',
   redirectUri: 'https://quick.example.test/approved-callback', scope: 'runops-investigations/invoke' }
 const gatewayId = 'fixture-showcase-gateway'
-const readyAt = '2026-01-01T00:00:00.000Z'
-const caseKey = 'retained-fixture'
-const investigationId = 'fixture-case'
+const caseA = 'investigation-a'
+const caseB = 'investigation-b'
+const oldTime = '2026-01-01T00:00:00.000Z'
+const secondTime = '2026-01-03T00:00:00.000Z'
+const evidenceBTime = '2026-01-02T21:19:43.667Z'
 const targetRef = 'fixture-target'
 const retainedOwnerSubject = 'original-owner-fixture'
-const makeReceipt = () => ({ ownerSubject: retainedOwnerSubject, caseKey, input: { investigationId, targetRef, question: approvedQuestion }, proof: {
-  independentlyVerified: true, observedAt: readyAt, view: { investigationId, targetRef, status: 'blocked',
-    evidence: [{ evidenceId: 'evidence-registry', source: 'registry', observedAt: readyAt, summary: 'A scoped fixture receipt.' }],
-  },
-} })
+const privateKey = 'retained-fixture'
+const unavailable = { error: 'The investigation is unavailable.' }
 
-async function setup(t, receipt = makeReceipt()) {
-  const directory = await mkdtemp(join(tmpdir(), 'runops-showcase-reader-'))
-  t.after(() => rm(directory, { recursive: true, force: true }))
-  const path = join(directory, 'retained.json')
-  const bytes = JSON.stringify(receipt)
-  await writeFile(path, bytes, { mode: 0o600, flag: 'wx' })
-  const assignment = { grantId: 'approval-fixture', operator, webClientId: 'web-fixture', connector, fixedAgentId: 'fixed-fixture', gatewayId,
-    approvedAt: new Date(Date.now() - 1000).toISOString(), expiresAt: new Date(Date.now() + 600_000).toISOString(),
-    caseKey, investigationId, targetRef, retainedOwnerSubject, receiptSha256: createHash('sha256').update(bytes).digest('hex'),
-  }
-  const env = { AWS_REGION: 'us-east-1', RUNOPS_QUICK_ACCOUNT_ID: account, RUNOPS_SHOWCASE_READ_ENABLED: '1',
-    RUNOPS_SHOWCASE_READ_ASSIGNMENT: JSON.stringify(assignment) }
-  const active = showcaseAssignment(env)
-  assert.ok(active)
-  return { path, load: () => readFile(path, 'utf8'), env, assignment, active }
+function envelope(investigationId, observedAt, evidence) {
+  return { ownerSubject: retainedOwnerSubject, caseKey: privateKey, input: { investigationId, targetRef,
+    question: investigationId === caseA ? approvedQuestion : 'What was observed in the second investigation?' },
+    proof: { independentlyVerified: true, observedAt, view: { investigationId, targetRef, status: 'blocked', evidence } } }
 }
 
-function ticketStore() {
-  const records = new Map()
+function caseRow(receipt, overrides = {}) {
+  const receiptJson = JSON.stringify(receipt)
+  return { receiptJson, recordJson: JSON.stringify({ investigationId: receipt.input.investigationId, caseKey: privateKey, targetRef,
+    retainedOwnerSubject, receiptSha256: createHash('sha256').update(receiptJson).digest('hex'), ...overrides }) }
+}
+
+function recordingDatabase() {
+  const data = new Map()
   return {
-    async put(key, value) { if (records.has(key)) return false; records.set(key, value); return true },
-    async read(key) { return records.get(key) },
-    async remove(key, revision) { if (records.get(key)?.revision !== revision) return false; records.delete(key); return true },
+    data,
+    async put(key, value) {
+      if (data.has(key)) return false
+      data.set(key, value)
+      return true
+    },
+    async read(key) { return data.get(key) },
+    async remove(key, revision, activeAt) {
+      const saved = data.get(key)
+      if (saved?.revision !== revision || (activeAt !== undefined && saved.expiresAt <= activeAt)) return false
+      return data.delete(key)
+    },
   }
 }
 
-test('assigned hosted identity sees exactly the preserved case and no other subject or client is assigned', async t => {
-  const { load, env, assignment, active } = await setup(t)
-  const view = await showcaseWorkspace(active, operator, assignment.webClientId, true, assignment.fixedAgentId, load)
-  assert.equal(view.investigation.source, 'retained_live_bma')
-  assert.equal(view.investigation.observedAt, readyAt)
-  assert.equal(view.investigation.view.evidence[0].observedAt, readyAt)
-  assert.equal(view.investigation.view.targetRef, undefined)
-  assert.equal(view.stagedPrompt.requiresTicket, true)
-  assert.equal(view.stagedPrompt.readTicket, undefined)
-  for (const [principal, client] of [[{ ...operator, subject: other }, assignment.webClientId],
-    [{ ...operator, owner: 'other' }, assignment.webClientId], [operator, connector.clientId]]) {
-    assert.equal(await showcaseWorkspace(active, principal, client, true, assignment.fixedAgentId, load), undefined)
+function recordsFixture() {
+  const grantRows = new Map()
+  const cases = new Map([
+    [caseA, caseRow(envelope(caseA, oldTime, [{ evidenceId: 'registry-a', source: 'registry', observedAt: oldTime, summary: 'Recorded fixture A.' }]))],
+    [caseB, caseRow(envelope(caseB, secondTime, [{ evidenceId: 'knowledge-b', source: 'knowledge',
+      observedAt: evidenceBTime, summary: 'Recorded fixture B.' }]))],
+  ])
+  const readCases = []
+  const changes = {}
+  const update = () => grantRows.set(assignmentPrincipalKey(issuer, subject), JSON.stringify(changes))
+  return {
+    cases, readCases,
+    records: {
+      async assignments(key) { return grantRows.get(key) },
+      async investigation(id) { readCases.push(id); return cases.get(id) },
+    },
+    assign(id) {
+      changes[id] = { grantId: randomUUID(), approvedAt: new Date(Date.now() - 1000).toISOString(), expiresAt: new Date(Date.now() + 900_000).toISOString() }
+      update()
+    },
+    revoke(id) { delete changes[id]; update() },
   }
-  assert.equal((await showcaseWorkspace(active, operator, assignment.webClientId, true, 'different-agent', load)).stagedPrompt, undefined)
-  assert.equal(showcaseAssignment({ ...env, RUNOPS_SHOWCASE_READ_ENABLED: '' }), undefined)
-  assert.equal(showcaseAssignment(env, Date.parse(assignment.expiresAt)), undefined)
-  const invalid = { ...assignment, connector: { ...connector, subject: other } }
-  assert.equal(showcaseAssignment({ ...env, RUNOPS_SHOWCASE_READ_ASSIGNMENT: JSON.stringify(invalid) }), undefined)
-  assert.equal(showcaseAssignment({ ...env, RUNOPS_SHOWCASE_READ_ASSIGNMENT: JSON.stringify({ ...assignment, gatewayId: undefined }) }), undefined)
+}
+
+test('deployment connector config pins issuer and clients, with no operator or investigation pin', () => {
+  const full = { connector, webClientId: 'web-fixture', fixedAgentId: 'fixture-agent', gatewayId }
+  const env = { RUNOPS_SHOWCASE_READ_ENABLED: '1', RUNOPS_SHOWCASE_READ_CONFIG: JSON.stringify(full) }
+  assert.deepEqual(showcaseReadConfig(env), full)
+  assert.equal(showcaseReadConfig({ ...env, RUNOPS_SHOWCASE_READ_ENABLED: '0' }), undefined)
+  assert.equal(showcaseReadConfig({ ...env, RUNOPS_SHOWCASE_READ_CONFIG: JSON.stringify({ ...full, webClientId: connector.clientId }) }), undefined)
 })
 
-test('receipt reader refuses unverified, wrong historical owner, and changed input files', async t => {
-  const good = await setup(t)
-  await writeFile(good.path, JSON.stringify({ ...makeReceipt(), note: 'changed' }))
-  assert.equal(await readShowcaseCase(good.active, good.load), undefined)
-  const invalid = makeReceipt()
-  invalid.proof.independentlyVerified = false
-  const unverified = await setup(t, invalid)
-  assert.equal(await readShowcaseCase(unverified.active, unverified.load), undefined)
-  const wrongOwner = await setup(t, { ...makeReceipt(), ownerSubject: 'other-historic-owner' })
-  assert.equal(await readShowcaseCase(wrongOwner.active, wrongOwner.load), undefined)
-})
-
-test('a verified retained blocked record with no evidence keeps its original time and normalized recommendation', async t => {
-  const receipt = makeReceipt()
-  receipt.proof.view.evidence = []
-  const missingDecision = await setup(t, receipt)
-  assert.equal(await readShowcaseCase(missingDecision.active, missingDecision.load), undefined)
-  receipt.proof.view.recommendation = { investigationId, disposition: 'ask_for_evidence', explanationOrigin: 'runops_normalized',
-    explanation: 'Evidence unavailable from the scoped sources.', evidenceIds: [] }
-  const { active, load } = await setup(t, receipt)
-  const result = await readShowcaseCase(active, load)
-  assert.equal(result.source, 'retained_live_bma')
-  assert.equal(result.observedAt, readyAt)
-  assert.equal(result.view.status, 'blocked')
-  assert.deepEqual(result.view.evidence, [])
-  assert.deepEqual(result.view.recommendation, receipt.proof.view.recommendation)
-})
-
-test('receipt transport reads only the approved partition and preserves the reviewed bytes', async t => {
-  const { active, load } = await setup(t)
-  const reviewed = await load()
+test('a shared partition uses consistent exact-item reads and never queries or scans', async () => {
   const calls = []
-  const client = { async send(command) { calls.push(command.input); return { Item: { receiptJson: { S: reviewed } } } } }
-  const result = await readShowcaseCase(active, () => readExactReceipt(client, 'fixture-table', 'approved-partition'))
-  assert.equal(result.source, 'retained_live_bma')
-  assert.deepEqual(calls, [{ TableName: 'fixture-table', Key: { caseKey: { S: 'approved-partition' } },
-    ProjectionExpression: 'receiptJson', ConsistentRead: true }])
+  const row = caseRow(envelope(caseB, secondTime, []))
+  const client = { async send(command) {
+    calls.push(command.input)
+    return { Item: { assignmentsJson: { S: '{}' }, recordJson: { S: row.recordJson }, receiptJson: { S: row.receiptJson } } }
+  } }
+  const records = dynamoShowcaseRecords(client, 'fixture-table', 'private-partition')
+  const key = assignmentPrincipalKey(issuer, subject)
+  assert.equal(await records.assignments(key), '{}')
+  assert.deepEqual(await records.investigation(caseB), row)
+  assert.deepEqual(calls.map(call => [call.Key, call.ProjectionExpression, call.ConsistentRead]), [
+    [{ caseKey: { S: 'private-partition' }, recordKey: { S: 'operator#' + key } }, 'assignmentsJson', true],
+    [{ caseKey: { S: 'private-partition' }, recordKey: { S: 'investigation#' + caseB } }, 'recordJson, receiptJson', true],
+  ])
+  const now = Date.now()
+  const lease = { key: stateKey('session', 'fixture-session'), revision: 'fixture-revision', expiresAt: now + 5000 }
+  assert.equal(await currentSessionLease({ async send(command) {
+    assert.deepEqual(command.input, { TableName: 'fixture-sessions', Key: { stateKey: { S: lease.key } },
+      ProjectionExpression: 'revision, expiresAt', ConsistentRead: true })
+    return { Item: { revision: { S: lease.revision }, expiresAt: { N: String(Math.floor(lease.expiresAt / 1000)) } } }
+  } }, 'fixture-sessions', lease), true)
+  const state = dynamoHostedState({ async send(command) {
+    assert.equal(command.input.ConditionExpression, 'revision = :old AND expiresAt > :now')
+    assert.equal(command.input.ExpressionAttributeValues[':now'].N, String(Math.floor(now / 1000)))
+  } }, 'fixture-sessions')
+  assert.equal(await state.remove(stateKey('showcase-read', 'fixture-ticket'), 'fixture-revision', now), true)
 })
 
-test('strict connector identity and a single workspace ticket allow one matched backend read', async t => {
-  const { active, load } = await setup(t)
+test('tampered, unverified and wrong-owner receipts fail closed, while both Quick paths normalize blocked advice', async () => {
+  const { records, cases, assign } = recordsFixture()
+  assign(caseB)
+  const [assignment] = await currentAssignments(records, issuer, subject)
+  const receipt = envelope(caseB, secondTime, [])
+  cases.set(caseB, caseRow(receipt))
+  const result = await readShowcaseCase(records, assignment)
+  assert.equal(result.observedAt, secondTime)
+  assert.equal(result.view.targetRef, undefined)
+  assert.equal(result.view.recommendation.disposition, 'ask_for_evidence')
+  const { targetRef: omitted, ...legacyView } = scopedProjection(receipt.proof.view, receipt.input)
+  assert.equal(omitted, targetRef)
+  assert.deepEqual(quickInvestigationResult({ ...result, view: legacyView }), quickInvestigationResult(result))
+  for (const candidate of [
+    { ...caseRow(receipt), receiptJson: JSON.stringify({ ...receipt, changed: true }) },
+    caseRow(receipt, { retainedOwnerSubject: 'wrong-prior-owner' }),
+    caseRow({ ...receipt, proof: { ...receipt.proof, independentlyVerified: false } }),
+    caseRow({ ...receipt, proof: { ...receipt.proof, observedAt: '2099-01-01T00:00:00Z' } }),
+  ]) {
+    cases.set(caseB, candidate)
+    assert.equal(await readShowcaseCase(records, assignment), undefined)
+  }
+})
+
+test('one connector and reader serve A and a late assignment B, deny revocation and stale sessions, and correlate receipts', async t => {
+  const fixture = recordsFixture()
+  const { records, readCases, assign, revoke } = fixture
+  const state = recordingDatabase()
+  const lease = { key: stateKey('session', 'fixture-session'), revision: 'session-a', expiresAt: Date.now() + 30 * 60_000 }
+  const liveSessions = new Map([[lease.key, { ...lease }]])
+  async function sessionIsCurrent(candidate) {
+    const current = liveSessions.get(candidate.key)
+    return current?.revision === candidate.revision && current.expiresAt > Date.now()
+  }
+
   const accessKey = await generateKeyPair('RS256')
   const jwk = { ...await exportJWK(accessKey.publicKey), kid: 'fixture', alg: 'RS256', use: 'sig' }
   t.mock.method(globalThis, 'fetch', async url => {
@@ -126,50 +162,105 @@ test('strict connector identity and a single workspace ticket allow one matched 
   const token = async (extra = {}) => new SignJWT({ iss: issuer, sub: subject, aud: connector.audience,
     token_use: 'access', client_id: connector.clientId, scope: connector.scope, ...extra })
     .setProtectedHeader({ alg: 'RS256', kid: jwk.kid }).setIssuedAt().setExpirationTime('2m').sign(accessKey.privateKey)
+  const access = await token()
+  const otherAccess = await token({ sub: other })
   const key = generateKeyPairSync('ed25519')
   const events = []
   const audit = event => events.push(event)
-  const interceptor = createShowcaseReadInterceptor(connector, investigationId, key.privateKey, audit)
-  const store = ticketStore()
-  const readTicket = await issueShowcaseTicket(store, active)
-  const args = { investigationId, readTicket }
-  const read = async ticket => await useShowcaseTicket(store, active, ticket) ? readShowcaseCase(active, load) : undefined
-  const target = createShowcaseReadTarget({ subject, investigationId, gatewayResource: connector.audience, gatewayId }, key.publicKey, audit, read)
-  const call = (access, arguments_ = args, name = quickReadGatewayTool) => ({ interceptorInputVersion: '1.0', mcp: { gatewayRequest: {
-    headers: { Authorization: `Bearer ${access}` }, body: { id: 1, jsonrpc: '2.0', method: 'tools/call', params: { name, arguments: arguments_ } },
+  const scope = { gatewayResource: connector.audience, gatewayId }
+  const interceptor = createShowcaseReadInterceptor(connector, key.privateKey, audit)
+  const lookup = (caller, id, ticket) => consumeShowcaseRead(state, records, sessionIsCurrent, issuer, caller, id, ticket)
+  const target = createShowcaseReadTarget(scope, key.publicKey, audit, lookup)
+
+  const call = (bearer, args, name = showcaseReadGatewayTool) => interceptor({ interceptorInputVersion: '1.0', mcp: { gatewayRequest: {
+    headers: { Authorization: `Bearer ${bearer}` }, body: { id: 1, jsonrpc: '2.0', method: 'tools/call', params: { name, arguments: args } },
   } } })
-  for (const claims of [{ sub: other }, { client_id: 'web-fixture' }, { aud: undefined }, { aud: 'https://other.example.test/mcp' }, { scope: 'other/read' }]) {
-    const denied = await interceptor(call(await token(claims)))
-    assert.equal(denied.mcp.transformedGatewayResponse.statusCode, 403)
+  const context = (result, id = gatewayId) => ({ clientContext: { custom: { bedrockAgentCoreMessageVersion: '1.0',
+    bedrockAgentCoreGatewayId: id, bedrockAgentCoreToolName: showcaseReadGatewayTool,
+    bedrockAgentCorePropagatedHeaders: result.mcp.transformedGatewayRequest.headers } } })
+  async function stage(id, session = lease) {
+    const assignment = (await currentAssignments(records, issuer, subject)).find(row => row.investigationId === id)
+    if (assignment) return { investigationId: id, readTicket: await issueShowcaseTicket(state, issuer, subject, assignment, session) }
   }
-  const access = await token()
-  assert.equal((await interceptor(call(access, { investigationId }))).mcp.transformedGatewayResponse.statusCode, 403)
-  assert.equal((await interceptor(call(access, args, 'runops_start_investigation'))).mcp.transformedGatewayResponse.statusCode, 403)
-  assert.equal((await interceptor(call(access, { ...args, investigationId: 'alternate' }))).mcp.transformedGatewayResponse.statusCode, 403)
-  const requests = await Promise.all([interceptor(call(access)), interceptor(call(access))])
-  assert.ok(requests.every(result => Object.keys(result.mcp.transformedGatewayRequest.headers).join() === quickProofHeader))
-  const context = (result, gateway = { bedrockAgentCoreGatewayId: gatewayId }) => ({ clientContext: { custom: { bedrockAgentCoreMessageVersion: '1.0',
-    bedrockAgentCoreToolName: quickReadGatewayTool, bedrockAgentCorePropagatedHeaders: result.mcp.transformedGatewayRequest.headers,
-    ...gateway,
-  } } })
-  assert.deepEqual(await target(args, {}), { error: 'The investigation is unavailable.' })
-  for (const gateway of [{}, { bedrockAgentCoreGatewayId: 'wrong-showcase-gateway' }]) {
-    assert.deepEqual(await target(args, context(requests[0], gateway)), { error: 'The investigation is unavailable.' })
-    assert.equal(events.at(-1).reason, 'invoking_gateway')
+  async function read(args, bearer = access) {
+    const proof = await call(bearer, args)
+    assert.deepEqual(Object.keys(proof.mcp.transformedGatewayRequest.headers), [quickProofHeader])
+    return target(args, context(proof))
   }
-  const otherTarget = createShowcaseReadTarget({ subject, investigationId, gatewayResource: 'https://different.example.test/mcp', gatewayId }, key.publicKey, audit, read)
-  assert.deepEqual(await otherTarget(args, context(requests[0])), { error: 'The investigation is unavailable.' })
-  const changed = await issueShowcaseTicket(store, active)
-  assert.deepEqual(await target({ investigationId, readTicket: changed }, context(requests[0])), { error: 'The investigation is unavailable.' })
-  const replies = await Promise.all(requests.map(request => target(args, context(request))))
-  const successful = replies.filter(reply => reply.readReceipt)
-  assert.equal(successful.length, 1)
-  assert.equal(successful[0].source, 'retained_live_bma')
-  assert.equal(successful[0].observedAt, readyAt)
-  assert.equal(successful[0].targetRef, undefined)
-  assert.ok(!JSON.stringify(successful).includes(readTicket))
-  const returned = events.filter(event => event.event === 'quick_read_returned')
-  assert.equal(returned.length, 1)
-  assert.equal(returned[0].receipt, successful[0].readReceipt)
-  assert.ok(!JSON.stringify(events).includes(readTicket))
+
+  assign(caseA)
+  assert.deepEqual((await currentAssignments(records, issuer, subject)).map(item => item.investigationId), [caseA])
+  assert.equal(await stage(caseB), undefined)
+  const argsA = await stage(caseA)
+  for (const claims of [{ sub: undefined }, { client_id: 'web-fixture' }, { aud: undefined }, { aud: 'https://other.example.test/mcp' },
+    { scope: 'other/read' }, { token_use: 'id' }]) {
+    assert.equal((await call(await token(claims), argsA)).mcp.transformedGatewayResponse.statusCode, 403)
+  }
+  assert.equal((await call(access, { investigationId: caseA })).mcp.transformedGatewayResponse.statusCode, 403)
+  assert.equal((await call(access, argsA, 'runops_start_investigation')).mcp.transformedGatewayResponse.statusCode, 403)
+  const proofA = await call(access, argsA)
+  assert.deepEqual(await target(argsA, {}), unavailable)
+  assert.deepEqual(await target(argsA, context(proofA, 'wrong-gateway')), unavailable)
+  assert.deepEqual(await target({ ...argsA, investigationId: caseB }, context(proofA)), unavailable)
+  assert.deepEqual(await read({ ...argsA, investigationId: caseB }), unavailable)
+  assert.deepEqual(await read(argsA, otherAccess), unavailable)
+  assert.deepEqual(readCases, [])
+  const successes = (await Promise.all([read(argsA), read(argsA)])).filter(result => result.readReceipt)
+  assert.equal(successes.length, 1)
+  const [first] = successes
+  assert.equal(first.observedAt, oldTime)
+  assert.equal(first.evidence[0].observedAt, oldTime)
+
+  assign(caseB)
+  assert.deepEqual((await currentAssignments(records, issuer, subject)).map(item => item.investigationId), [caseA, caseB])
+  assert.deepEqual(await currentAssignments(records, issuer, other), [])
+  assert.match(guidedQuestion('happened'), /^What happened\?/)
+  assert.match(guidedQuestion('missing'), /^What evidence is missing\?/)
+  assert.deepEqual(await read(await stage(caseB), otherAccess), unavailable)
+  const second = await read(await stage(caseB))
+  assert.equal(second.observedAt, secondTime)
+  assert.equal(second.evidence[0].observedAt, evidenceBTime)
+  assert.equal(second.recommendation.disposition, 'ask_for_evidence')
+
+  const pendingB = await stage(caseB)
+  revoke(caseB)
+  assert.deepEqual(await read(pendingB), unavailable)
+  assert.equal(await stage(caseB), undefined)
+  const third = await read(await stage(caseA))
+  assert.equal(third.investigationId, caseA)
+  assign(caseB)
+  assert.deepEqual(await read(pendingB), unavailable, 'a later assignment does not restore a revoked ticket')
+
+  const signedOut = await stage(caseA)
+  const expiring = await stage(caseB)
+  liveSessions.get(lease.key).expiresAt = Date.now() - 1
+  assert.deepEqual(await read(expiring), unavailable)
+  liveSessions.delete(lease.key)
+  assert.deepEqual(await read(signedOut), unavailable)
+  const receiptEvents = events.filter(event => event.event === 'quick_read_returned')
+  assert.deepEqual(receiptEvents.map(event => [event.investigationId, event.receipt]), [
+    [caseA, first.readReceipt], [caseB, second.readReceipt], [caseA, third.readReceipt],
+  ])
+  assert.deepEqual(readCases, [caseA, caseB, caseA])
+  assert.equal(new Set(receiptEvents.map(event => event.receipt)).size, 3)
+  assert.ok(!JSON.stringify([first, second, third, events]).includes(argsA.readTicket))
+})
+
+test('assignment or session revoked while reading evidence suppresses the result', async () => {
+  for (const authorizationChange of ['assignment', 'session']) {
+    const fixture = recordsFixture()
+    fixture.assign(caseA)
+    const lease = { key: stateKey('session', 'delayed'), revision: 'active', expiresAt: Date.now() + 300_000 }
+    const state = recordingDatabase()
+    const [assignment] = await currentAssignments(fixture.records, issuer, subject)
+    const ticket = await issueShowcaseTicket(state, issuer, subject, assignment, lease)
+    let activeSession = true
+    const records = { ...fixture.records, async investigation(id) {
+      if (authorizationChange === 'assignment') fixture.revoke(id)
+      else activeSession = false
+      return fixture.records.investigation(id)
+    } }
+    assert.equal(await consumeShowcaseRead(state, records, async () => activeSession, issuer, subject, caseA, ticket), undefined)
+    assert.equal(await state.read(stateKey('showcase-read', ticket)), undefined)
+  }
 })

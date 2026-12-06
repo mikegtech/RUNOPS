@@ -60,7 +60,7 @@ Parameters:
     Default: ''
     NoEcho: true
     MaxLength: 256
-    Description: Exact owner-bound DynamoDB partition key approved for the read tool.
+    Description: Exact private DynamoDB partition for approved investigation and assignment records.
   AllowWorkspaceCaseRead:
     Type: String
     Default: 'false'
@@ -178,6 +178,18 @@ Resources:
               Action: sts:AssumeRole
               Resource: !GetAtt CaseReaderRole.Arn
             - !Ref AWS::NoValue
+          - !If
+            - WorkspaceReadsCase
+            - Sid: StageInvestigationReadTickets
+              Effect: Allow
+              Action: dynamodb:PutItem
+              Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${SessionTableName}'
+              Condition:
+                'ForAllValues:StringLike':
+                  dynamodb:LeadingKeys: ['showcase-read#*']
+                'Null':
+                  dynamodb:LeadingKeys: 'false'
+            - !Ref AWS::NoValue
   WorkspaceRuntimeRole:
     Type: AWS::IAM::Role
     Properties:
@@ -195,7 +207,7 @@ Resources:
     Type: AWS::IAM::ManagedPolicy
     Condition: HasCaseReader
     Properties:
-      Description: Read the single approved owner-bound case partition.
+      Description: Read the approved private investigation and assignment partition.
       PolicyDocument:
         Version: '2012-10-17'
         Statement:
@@ -229,6 +241,42 @@ Resources:
                     - WorkspaceReadsCase
                     - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${WorkspaceRuntimeRoleName}'
                     - !Ref AWS::NoValue
+  ShowcaseReadTargetPolicy:
+    Type: AWS::IAM::Policy
+    Condition: HasCaseReader
+    Properties:
+      PolicyName: runops-showcase-guided-investigation-read
+      Roles: [!Ref CaseReadWorkloadRoleName]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: ConsumeSingleUseTickets
+            Effect: Allow
+            Action: [dynamodb:GetItem, dynamodb:DeleteItem]
+            Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${SessionTableName}'
+            Condition:
+              'ForAllValues:StringLike':
+                dynamodb:LeadingKeys: ['showcase-read#*']
+              'Null':
+                dynamodb:LeadingKeys: 'false'
+          - Sid: CheckSessionRevisionAndExpiry
+            Effect: Allow
+            Action: dynamodb:GetItem
+            Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${SessionTableName}'
+            Condition:
+              'ForAllValues:StringLike':
+                dynamodb:LeadingKeys: [!Sub '${SessionKeyPrefix}*']
+              'ForAllValues:StringEquals':
+                dynamodb:Attributes: [stateKey, revision, expiresAt]
+              StringEquals:
+                dynamodb:Select: SPECIFIC_ATTRIBUTES
+              'Null':
+                dynamodb:LeadingKeys: 'false'
+                dynamodb:Attributes: 'false'
+          - Sid: AssumeApprovedCaseReader
+            Effect: Allow
+            Action: sts:AssumeRole
+            Resource: !GetAtt CaseReaderRole.Arn
 Outputs:
   PrivateDeployRoleArn:
     Condition: HasPrivateReleaseRole

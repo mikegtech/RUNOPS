@@ -84,6 +84,30 @@ class PrivateWorkspaceTest(unittest.TestCase):
             "dynamodb:LeadingKeys": [{"Ref": "CasePartitionKey"}],
         })
 
+    def test_guided_reader_policies_are_fixed_across_assignments(self):
+        resources = self.showcase["Resources"]
+        stage = policy(resources, "WorkspaceRuntimeBoundary")[4]["If"]
+        self.assertEqual(stage[0], "WorkspaceReadsCase")
+        self.assertEqual(stage[1]["Action"], "dynamodb:PutItem")
+        self.assertEqual(stage[1]["Condition"]["ForAllValues:StringLike"]["dynamodb:LeadingKeys"], ["showcase-read#*"])
+        target = resources["ShowcaseReadTargetPolicy"]
+        self.assertEqual(target["Condition"], "HasCaseReader")
+        self.assertEqual(target["Properties"]["Roles"], [{"Ref": "CaseReadWorkloadRoleName"}])
+        tickets, lease, assume = policy(resources, "ShowcaseReadTargetPolicy")
+        self.assertEqual(set(tickets["Action"]), {"dynamodb:GetItem", "dynamodb:DeleteItem"})
+        self.assertEqual(tickets["Condition"]["ForAllValues:StringLike"]["dynamodb:LeadingKeys"], ["showcase-read#*"])
+        self.assertEqual(lease["Action"], "dynamodb:GetItem")
+        self.assertEqual(lease["Condition"]["ForAllValues:StringEquals"]["dynamodb:Attributes"], ["stateKey", "revision", "expiresAt"])
+        self.assertEqual(lease["Condition"]["StringEquals"]["dynamodb:Select"], "SPECIFIC_ATTRIBUTES")
+        self.assertEqual(assume["Resource"], {"GetAtt": "CaseReaderRole.Arn"})
+        runtime = load_template(PRIVATE / "workspace-runtime.yml")
+        self.assertEqual(runtime["Parameters"]["GuidedReadEnabled"]["Default"], "0")
+        table = load_template(PRIVATE / "showcase-investigations.yml")["Resources"]["Investigations"]["Properties"]
+        self.assertEqual(table["KeySchema"], [
+            {"AttributeName": "caseKey", "KeyType": "HASH"},
+            {"AttributeName": "recordKey", "KeyType": "RANGE"},
+        ])
+
     def test_boss_embed_has_exact_caller_user_and_domain(self):
         resources = self.boss["Resources"]
         role = resources["QuickEmbedRole"]["Properties"]

@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
 import { quickReadTool } from '../src/server/quick-mcp.server.ts'
-import { quickProofHeader, quickReadTargetName } from '../src/server/quick-gateway.server.ts'
+import { quickProofHeader, quickReadTargetName, showcaseReadTargetName } from '../src/server/quick-gateway.server.ts'
 
 const showcase = process.argv[2] === '--showcase'
 const destination = process.argv[showcase ? 3 : 2]
@@ -33,6 +33,6 @@ const toolInput = showcase ? {
   required: [...required, 'readTicket'],
 } : { type, properties, required }
 await writeFile(resolve(outDir, 'target-schema.json'), JSON.stringify({
-  name: quickReadTargetName, metadataConfiguration: { allowedRequestHeaders: [quickProofHeader] },
+  name: showcase ? showcaseReadTargetName : quickReadTargetName, metadataConfiguration: { allowedRequestHeaders: [quickProofHeader] },
   toolSchema: [{ name, description, inputSchema: toolInput }],
 }, null, 2) + '\n', { mode: 0o600 })

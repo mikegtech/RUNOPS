@@ -27,7 +27,9 @@ export interface WorkspaceInvestigation {
 export interface WorkspaceView {
   fleet: FleetReceipt[]
   localReadOnlyPreview?: true
+  assignedInvestigationIds?: string[]
+  guidedRead?: true
   investigation?: WorkspaceInvestigation
   retainedInvestigation?: WorkspaceInvestigation
-  stagedPrompt?: { investigationId: string; question: string; requiresTicket?: true }
+  stagedPrompt?: { investigationId: string; question: string }
 }

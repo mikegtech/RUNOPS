@@ -1,10 +1,16 @@
 import assert from 'node:assert/strict'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto'
 import { mkdir, readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { chromium } from 'playwright'
+import { investigationQuestions } from '../src/investigation-questions.ts'
+import { exportJWK, generateKeyPair, SignJWT } from 'jose'
+import { approvedQuestion } from '../src/server/workspace.server.ts'
+import { assignmentPrincipalKey, consumeShowcaseRead, currentAssignments, issueShowcaseTicket } from '../src/server/showcase-case.server.ts'
+import { createShowcaseReadInterceptor, createShowcaseReadTarget, showcaseReadGatewayTool } from '../src/server/quick-gateway.server.ts'
+import { stateKey } from '../src/server/hosted-state.server.ts'
 
 const fixture = process.argv[2] ? undefined : await startBuiltWorkspace()
 const workspace = new URL(process.argv[2] ?? fixture.url)
@@ -14,8 +20,62 @@ assert.equal(workspace.pathname, '/workspace/')
 
 const browser = await chromium.launch(process.env.SHOWCASE_CHROME_PATH ? { executablePath: process.env.SHOWCASE_CHROME_PATH } : {})
 const context = await browser.newContext({ serviceWorkers: 'block' })
-const staged = { investigationId: 'synthetic-read-case', question: 'Read the retained fixture exactly once.', requiresTicket: true }
-const readTicket = 's'.repeat(32)
+const caseA = 'synthetic-case-a'
+const caseB = 'synthetic-case-b'
+const assigned = new Set([caseA])
+const prompts = []
+const connector = { issuer: 'https://cognito-idp.us-east-1.amazonaws.com/us-east-1_DrawerFixture',
+  audience: 'https://connector.example.test/mcp', clientId: 'connector-fixture', scope: 'runops-investigations/invoke',
+  redirectUri: 'https://quick.example.test/callback' }
+const subject = randomUUID()
+const now = Date.now()
+const grants = { [caseA]: randomUUID(), [caseB]: randomUUID() }
+const principalKey = assignmentPrincipalKey(connector.issuer, subject)
+const ticketRows = new Map()
+const state = {
+  async put(key, value) { if (ticketRows.has(key)) return false; ticketRows.set(key, value); return true },
+  async read(key) { return ticketRows.get(key) },
+  async remove(key, revision, activeAt) {
+    const ticket = ticketRows.get(key)
+    return ticket?.revision === revision && ticket.expiresAt > activeAt && ticketRows.delete(key)
+  },
+}
+const records = {
+  async assignments(key) {
+    if (key !== principalKey) return
+    return JSON.stringify(Object.fromEntries([...assigned].map(id => [id, {
+      grantId: grants[id], approvedAt: new Date(now - 1000).toISOString(), expiresAt: new Date(now + 900_000).toISOString(),
+    }])))
+  },
+  async investigation(investigationId) {
+    const observedAt = investigationId === caseA ? '2024-01-01T04:12:13.014Z' : '2024-02-02T07:22:23.024Z'
+    const caseKey = 'fixture-original-case'
+    const targetRef = 'fixture-target'
+    const ownerSubject = 'fixture-original-owner'
+    const evidenceId = 'evidence-' + investigationId
+    const receiptJson = JSON.stringify({ caseKey, ownerSubject, input: { investigationId, targetRef, question: approvedQuestion },
+      proof: { independentlyVerified: true, observedAt, view: { investigationId, targetRef, status: 'blocked',
+        evidence: [{ evidenceId, source: 'registry', observedAt, summary: 'Recorded browser fixture evidence.' }] } } })
+    return { receiptJson, recordJson: JSON.stringify({ investigationId, caseKey, targetRef, retainedOwnerSubject: ownerSubject,
+      receiptSha256: createHash('sha256').update(receiptJson).digest('hex') }) }
+  },
+}
+const jwtKeys = await generateKeyPair('RS256')
+const jwk = { ...await exportJWK(jwtKeys.publicKey), kid: 'browser-fixture', alg: 'RS256', use: 'sig' }
+const fetchUpstream = globalThis.fetch
+globalThis.fetch = (input, options) => String(input) === connector.issuer + '/.well-known/jwks.json'
+  ? Promise.resolve(Response.json({ keys: [jwk] })) : fetchUpstream(input, options)
+const accessToken = await new SignJWT({ iss: connector.issuer, sub: subject, aud: connector.audience,
+  token_use: 'access', scope: connector.scope, client_id: connector.clientId }).setProtectedHeader({ alg: 'RS256', kid: jwk.kid })
+  .setIssuedAt().setExpirationTime('10m').sign(jwtKeys.privateKey)
+const proofKeys = generateKeyPairSync('ed25519')
+const gatewayId = 'browser-fixture-gateway'
+const readerEvents = []
+const audit = event => readerEvents.push(event)
+const interceptor = createShowcaseReadInterceptor(connector, proofKeys.privateKey, audit)
+const target = createShowcaseReadTarget({ gatewayId, gatewayResource: connector.audience }, proofKeys.publicKey, audit,
+  (caller, caseId, ticket) => consumeShowcaseRead(state, records, async lease => session.signedIn && lease.revision === session.learningScope,
+    connector.issuer, caller, caseId, ticket))
 let session = { signedIn: false, preview: false, hostedSignIn: true }
 let returnPath
 let loseLogoutResponse = true
@@ -39,13 +99,46 @@ try {
     if (/quicksight-embedding(?:-js)?-sdk/.test(url.pathname)) return route.fulfill({ contentType: 'application/javascript', body: `
       export async function createEmbeddingContext() { return { async embedQuickChat(_frame, content) {
         window.fixtureAgent = content.agentOptions.fixedAgentId;
+        window.fixtureNativeInput = content.promptOptions.showPromptArea;
         window.fixtureReady = () => content.onMessage({ eventName: 'CONTENT_LOADED' });
-        return { async sendPrompt(prompt) { window.fixtureSent = prompt; return { success: true }; } };
+        return { async sendPrompt(prompt) {
+          window.fixtureSent = prompt;
+          const response = await fetch('/workspace/fixture-read', { method: 'POST', body: JSON.stringify({ prompt }) });
+          const result = await response.json();
+          if (result.readReceipt) {
+            const answer = document.createElement('p');
+            answer.textContent = result.investigationId + ' · ' + result.observedAt + ' · receipt ' + result.readReceipt;
+            _frame.container.append(answer);
+            window.fixtureReadReceipt = result.readReceipt;
+          }
+          return { success: response.ok && Boolean(result.readReceipt) };
+        } };
       } }; }
       export default { createEmbeddingContext };
     ` })
+    if (url.pathname === '/workspace/fixture-read') {
+      const prompt = request.postDataJSON().prompt
+      const [investigationId, readTicket] = [...prompt.matchAll(/(?:reference: |argument: )([A-Za-z0-9_-]+)/g)].map(match => match[1])
+      const args = { investigationId, readTicket }
+      const interception = await interceptor({ interceptorInputVersion: '1.0', mcp: { gatewayRequest: {
+        headers: { Authorization: `Bearer ${accessToken}` }, body: { id: 1, jsonrpc: '2.0', method: 'tools/call',
+          params: { name: showcaseReadGatewayTool, arguments: args } },
+      } } })
+      const result = await target(args, { clientContext: { custom: { bedrockAgentCoreMessageVersion: '1.0',
+        bedrockAgentCoreGatewayId: gatewayId, bedrockAgentCoreToolName: showcaseReadGatewayTool,
+        bedrockAgentCorePropagatedHeaders: interception.mcp.transformedGatewayRequest?.headers } } })
+      return route.fulfill({ json: result })
+    }
     if (url.pathname !== '/workspace/api/experience') return route.continue()
-    if (request.method() === 'GET') return route.fulfill({ json: session })
+    if (request.method() === 'GET') {
+      const selected = url.searchParams.get('investigationId')
+      const investigation = selected && assigned.has(selected) ? {
+        source: 'retained_live_bma', observedAt: '2026-01-01T00:00:00.000Z',
+        view: { investigationId: selected, status: 'blocked', evidence: [] },
+      } : undefined
+      return route.fulfill({ json: session.signedIn ? { ...session, workspace: { fleet: [], assignedInvestigationIds: [...assigned],
+        investigation, guidedRead: investigation ? true : undefined } } : session })
+    }
     const body = request.postDataBuffer()
     assert.equal(request.headers()['x-amz-content-sha256'], createHash('sha256').update(body).digest('hex'))
     assert.equal(request.headers()['origin'], workspace.origin)
@@ -57,15 +150,26 @@ try {
       return route.fulfill({ json: { authorizationUrl: new URL('auth/callback?fixture=1', workspace).href } })
     }
     if (action === 'finish-hosted-sign-in') {
-      session = { signedIn: true, preview: false, displayName: 'Fixture Operator', learningScope: randomUUID(), investigations: [], quickAvailable: true,
-        workspace: { fleet: [], stagedPrompt: staged, investigation: { source: 'retained_live_bma', observedAt: '2026-01-01T00:00:00.000Z',
-          view: { investigationId: staged.investigationId, status: 'blocked', evidence: [] } } } }
+      session = { signedIn: true, preview: false, hosted: true, displayName: 'Fixture Operator', learningScope: randomUUID(),
+        investigations: [], quickAvailable: true }
       return route.fulfill({ json: { ...session, returnPath } })
     }
-    if (action === 'embed') return route.fulfill({ json: { url: new URL('fixture-embed', workspace).href,
-      fixedAgentId: 'fixture-agent', learningScope: session.learningScope } })
+    if (action === 'embed') {
+      assert.ok(assigned.has(input.investigationId))
+      return route.fulfill({ json: { url: new URL('fixture-embed', workspace).href,
+        fixedAgentId: 'fixture-agent', learningScope: session.learningScope } })
+    }
     if (action === 'check-scope') return route.fulfill({ json: { matches: session.signedIn && session.learningScope === learningScope } })
-    if (action === 'prompt') return route.fulfill({ json: { ...staged, readTicket, learningScope: session.learningScope } })
+    if (action === 'prompt') {
+      assert.ok(assigned.has(input.investigationId))
+      prompts.push([input.investigationId, input.questionId, learningScope])
+      const current = (await currentAssignments(records, connector.issuer, subject)).find(item => item.investigationId === input.investigationId)
+      const readTicket = await issueShowcaseTicket(state, connector.issuer, subject, current, {
+        key: stateKey('session', session.learningScope), revision: session.learningScope, expiresAt: now + 900_000,
+      })
+      return route.fulfill({ json: { investigationId: input.investigationId, questionId: input.questionId,
+        question: investigationQuestions[input.questionId], readTicket, learningScope: session.learningScope } })
+    }
     assert.equal(action, 'sign-out')
     session = { signedIn: false, preview: false, hostedSignIn: true }
     if (loseLogoutResponse) { loseLogoutResponse = false; return route.abort() }
@@ -86,17 +190,56 @@ try {
   await view(first, 'Overview').filter({ visible: true }).click()
   await heading(first, 'Operations overview').waitFor()
   await view(first, 'What would you like to investigate?').click()
-  await view(first, 'Open Quick Chat').click()
-  await first.waitForFunction(() => window.fixtureAgent === 'fixture-agent', null, { timeout: 5000 }).catch(error => {
-    throw new Error(`The fixed agent fixture did not mount. Actions: ${posts.join(', ')}. Browser errors: ${browserErrors.join('; ')}`, { cause: error })
-  })
-  const send = view(first, 'Send to Quick Chat')
-  assert.equal(await send.isDisabled(), true)
-  await first.evaluate(() => window.fixtureReady())
-  await send.click()
-  await first.getByText('Quick Chat acknowledged the prompt.').waitFor()
-  assert.match(await first.evaluate(() => window.fixtureSent), new RegExp(staged.investigationId + '[\\s\\S]*' + readTicket))
+  await first.getByText('Select an assigned investigation to ask the RUNOPS agent.').waitFor()
+  assert.equal(await view(first, 'Open Quick Chat').count(), 0)
   await view(first, 'Close assistant').click()
+  await first.goto(new URL('investigations', workspace).href)
+  await heading(first, 'Investigations').waitFor()
+  assert.equal(await first.getByRole('link', { name: new RegExp(caseB) }).count(), 0)
+
+  const seen = []
+  async function ask(caseId, question) {
+    await first.getByRole('link', { name: new RegExp(caseId) }).click()
+    await heading(first, 'Investigation ' + caseId).waitFor()
+    await view(first, 'Ask about this investigation').click()
+    await first.evaluate(() => { window.fixtureAgent = undefined; window.fixtureSent = undefined })
+    await view(first, 'Open Quick Chat').click()
+    await first.waitForFunction(() => window.fixtureAgent === 'fixture-agent', null, { timeout: 5000 }).catch(error => {
+      throw new Error(`The fixed agent fixture did not mount. Actions: ${posts.join(', ')}. Browser errors: ${browserErrors.join('; ')}`, { cause: error })
+    })
+    assert.equal(await first.evaluate(() => window.fixtureNativeInput), false)
+    assert.equal(await first.getByRole('textbox', { name: 'Approved investigation question' }).count(), 0)
+    for (const label of Object.values(investigationQuestions)) assert.equal(await view(first, label).isDisabled(), true)
+    await first.evaluate(() => window.fixtureReady())
+    await view(first, investigationQuestions[question]).click()
+    await first.getByText('Quick Chat acknowledged the prompt.').waitFor()
+    const sent = await first.evaluate(() => window.fixtureSent)
+    assert.deepEqual(sent?.split(String.fromCharCode(10)).slice(0, 2), [investigationQuestions[question], 'RUNOPS investigation reference: ' + caseId])
+    const receipt = await first.evaluate(() => window.fixtureReadReceipt)
+    await first.getByText(new RegExp(caseId + '.*' + receipt)).waitFor()
+    seen.push([caseId, receipt])
+    await view(first, 'Close assistant').click()
+  }
+
+  await ask(caseA, 'happened')
+  const sameScope = session.learningScope
+  assigned.add(caseB)
+  await first.goto(new URL('investigations', workspace).href)
+  await first.setViewportSize({ width: 390, height: 844 })
+  await first.reload()
+  await ask(caseB, 'missing')
+  assigned.delete(caseB)
+  await first.reload()
+  await heading(first, 'Record unavailable').waitFor()
+  assert.equal(await view(first, 'Ask about this investigation').count(), 0)
+  await first.setViewportSize({ width: 1280, height: 720 })
+  await first.goto(new URL('investigations', workspace).href)
+  await ask(caseA, 'review')
+  assert.deepEqual(prompts, [[caseA, 'happened', sameScope], [caseB, 'missing', sameScope], [caseA, 'review', sameScope]])
+  assert.deepEqual(readerEvents.filter(event => event.event === 'quick_read_returned').map(event => [event.investigationId, event.receipt]), seen)
+  assert.equal(new Set(seen.map(pair => pair[1])).size, 3)
+  await first.goto(workspace.href)
+  await heading(first, 'Operations overview').waitFor()
   const second = await context.newPage()
   await second.goto(workspace.href)
   await heading(second, 'Operations overview').waitFor()
@@ -121,15 +264,17 @@ try {
   await first.goto(new URL('signed-out?reason=sign-in#/workspace/settings', workspace).href)
   await view(first, 'Try signing in again').click()
   await heading(first, 'Settings').waitFor()
-  assert.deepEqual(posts, ['begin-hosted-sign-in', 'finish-hosted-sign-in', 'embed', 'check-scope', 'prompt', 'check-scope',
+  assert.deepEqual(posts, ['begin-hosted-sign-in', 'finish-hosted-sign-in',
+    ...Array.from({ length: 3 }, () => ['embed', 'check-scope', 'prompt', 'check-scope']).flat(),
     'sign-out', 'sign-out', 'begin-hosted-sign-in', 'finish-hosted-sign-in'])
   assert.deepEqual(external, [])
   assert.deepEqual(browserErrors, [])
   assert.equal((await first.request.get(new URL('api/quick/mcp', workspace).href)).status(), 404)
-  console.log('Verified Settings return, fixed-agent read, retry, cross-tab logout and the inactive MCP route.')
+  console.log('Verified Settings return, guided A/B drawer, refreshed assignment and revocation, retry, cross-tab logout and inactive MCP.')
   await verifySignOutUpdates(browser, workspace)
   await verifyAccessScreens(browser, workspace, process.env.RUNOPS_AUTH_SCREENSHOTS)
 } finally {
+  globalThis.fetch = fetchUpstream
   await browser.close()
   await fixture?.close()
 }

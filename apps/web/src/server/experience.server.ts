@@ -4,7 +4,10 @@ import { isScenario, type InvestigationReservation, type QuickEmbed, type Sessio
 import { approvedHost, authorizedReturnPath, hostedConfig, hostedLogoutUrl, hostMatches, quickFrameOrigin, quickUserInAccount, transactionCookieValue, unavailable } from './hosted-auth.server'
 import { hostedRuntime } from './hosted-runtime.server'
 import { stateKey } from './hosted-state.server'
-import { issueShowcaseTicket, showcaseAssignment, showcaseWorkspace } from './showcase-case.server'
+import { currentAssignments, guidedQuestion, investigationReference, isCurrentAssignment, issueShowcaseTicket, readShowcaseCase, showcaseReadConfig } from './showcase-case.server'
+import { hostedShowcaseRecords } from './showcase-receipt.server'
+import { isInvestigationQuestion } from '../investigation-questions'
+import type { WorkspaceView } from '../workspace'
 import { scopedRoleCredentials } from './scoped-role.server'
 import { operatorWorkspace } from './workspace.server'
 
@@ -80,7 +83,7 @@ async function currentSession(request: Request) {
       await store.remove(key, saved.revision)
       return
     }
-    return { token, operator: { ...operator, displayName: identity.displayName } }
+    return { token, operator: { ...operator, displayName: identity.displayName }, lease: { key, revision: saved.revision, expiresAt: saved.expiresAt } }
   }
   const operator = sessions.get(token)
   if (!operator || operator.hosted) return
@@ -138,18 +141,35 @@ async function sessionView(operator?: Operator, request?: Request): Promise<Sess
     displayName: operator.displayName,
     learningScope: operator.learningScope,
     investigations: operator.preview ? reservations.get(operator.owner) ?? [] : [],
-    ...(operator.hosted ? { quickAvailable: hostedQuickEnabled(), workspace: (await assignedHostedWorkspace(operator))?.workspace }
+    ...(operator.hosted ? { hosted: true as const, quickAvailable: hostedQuickEnabled(), workspace: await assignedHostedWorkspace(operator, request) }
       : !operator.preview && request ? { workspace: await operatorWorkspace(operator.owner, new URL(request.url).origin) } : {}),
   }
 }
 
-async function assignedHostedWorkspace(operator: Operator) {
-  const config = hostedConfig()
-  const assignment = showcaseAssignment()
-  if (!config || !assignment || !operator.hosted || !operator.quickUserArn || operator.preview) return
-  const workspace = await showcaseWorkspace(assignment, { ...operator.hosted, owner: operator.owner, quickUserArn: operator.quickUserArn },
-    config.clientId, hostedQuickEnabled(), process.env.RUNOPS_QUICK_FIXED_AGENT_ID)
-  if (workspace) return { assignment, workspace }
+async function hostedCaseAccess(operator: Operator) {
+  const web = hostedConfig()
+  const config = showcaseReadConfig()
+  const records = hostedShowcaseRecords()
+  if (!web || !config || !records || !operator.hosted || !operator.quickUserArn || operator.preview
+    || web.clientId !== config.webClientId || operator.hosted.issuer !== config.connector.issuer) return
+  return { records, config, assignments: await currentAssignments(records, operator.hosted.issuer, operator.hosted.subject) }
+}
+
+async function assignedHostedWorkspace(operator: Operator, request?: Request): Promise<WorkspaceView | undefined> {
+  try {
+    const cases = await hostedCaseAccess(operator)
+    if (!cases) return
+    const selected = request ? new URL(request.url).searchParams.get('investigationId') : undefined
+    const assignment = cases.assignments.find(item => item.investigationId === selected)
+    const retained = assignment && await readShowcaseCase(cases.records, assignment)
+    const assignments = retained && operator.hosted
+      ? await currentAssignments(cases.records, operator.hosted.issuer, operator.hosted.subject) : cases.assignments
+    const investigation = assignment && retained && isCurrentAssignment(assignments, assignment) ? retained : undefined
+    return { fleet: [], assignedInvestigationIds: assignments.map(item => item.investigationId), investigation,
+      guidedRead: investigation && hostedQuickEnabled() && process.env.RUNOPS_QUICK_FIXED_AGENT_ID === cases.config.fixedAgentId ? true : undefined }
+  } catch {
+    return
+  }
 }
 
 function hostedEmbedRole() {
@@ -256,7 +276,7 @@ export async function updateExperience(request: Request) {
     const token = randomBytes(32).toString('hex')
     const operator = { owner, quickUserArn, displayName, hosted: { issuer, subject }, learningScope: randomUUID(), preview: false, expiresAt: Date.now() + maxAge * 1000 }
     const view = await sessionView(operator, request)
-    const returnPath = authorizedReturnPath(result.returnPath, view.signedIn ? view.workspace?.investigation?.view.investigationId : undefined)
+    const returnPath = authorizedReturnPath(result.returnPath, view.signedIn ? view.workspace?.assignedInvestigationIds : undefined)
     if (!await runtime.store.put(stateKey('session', token), { revision: randomUUID(), expiresAt: operator.expiresAt, value: operator })) return unavailable()
     return reply({ ...view, returnPath }, 200, cookieValue(token, maxAge, origin), transactionCookieValue())
   }
@@ -285,7 +305,13 @@ export async function updateExperience(request: Request) {
       if ((operator.hosted || input.learningScope !== undefined) && input.learningScope !== operator.learningScope) return reply({ error: 'Operator session changed.' }, 409)
       if (!operator.quickUserArn) return reply({ error: 'The local preview uses synthetic data only.' }, 409)
       const role = operator.hosted ? hostedEmbedRole() : undefined
-      if (operator.hosted && (!role || !quickUserInAccount(operator.quickUserArn))) return reply({ error: 'Hosted Quick access is unavailable.' }, 409)
+      if (operator.hosted) {
+        const cases = role && quickUserInAccount(operator.quickUserArn) && await hostedCaseAccess(operator)
+        if (!cases || process.env.RUNOPS_QUICK_FIXED_AGENT_ID !== cases.config.fixedAgentId
+          || !cases.assignments.some(item => item.investigationId === input.investigationId)) {
+          return reply({ error: 'Quick Chat is unavailable for this investigation.' }, 409)
+        }
+      }
       const embed = await getQuickEmbed(operator.quickUserArn, origin, role)
       if (!await currentSession(request)) return reply({ error: 'Sign in to continue.' }, 401)
       if ('code' in embed) {
@@ -296,14 +322,20 @@ export async function updateExperience(request: Request) {
     case 'prompt': {
       if (operator.hosted) {
         if (input.learningScope !== operator.learningScope) return reply({ error: 'Operator session changed.' }, 409)
-        const assigned = await assignedHostedWorkspace(operator)
-        const prompt = assigned?.workspace.stagedPrompt
+        if (!investigationReference(input.investigationId) || !isInvestigationQuestion(input.questionId)) {
+          return reply({ error: 'Choose an investigation and a guided question.' }, 400)
+        }
+        const cases = hostedQuickEnabled() && await hostedCaseAccess(operator)
+        const assignment = cases && cases.assignments.find(item => item.investigationId === input.investigationId)
         const store = hostedRuntime()?.store
-        if (!assigned || !prompt?.requiresTicket || !store) return reply({ error: 'Hosted case access is unavailable.' }, 409)
+        if (!assignment || !cases || process.env.RUNOPS_QUICK_FIXED_AGENT_ID !== cases.config.fixedAgentId || !store || !current.lease) {
+          return reply({ error: 'Hosted case access is unavailable.' }, 409)
+        }
         if (!await currentSession(request)) return reply({ error: 'Sign in to continue.' }, 401)
-        const readTicket = await issueShowcaseTicket(store, assigned.assignment)
+        const readTicket = await issueShowcaseTicket(store, operator.hosted.issuer, operator.hosted.subject, assignment, current.lease)
         if (!readTicket || !await currentSession(request)) return reply({ error: 'Hosted case access is unavailable.' }, 409)
-        return reply({ ...prompt, readTicket, learningScope: operator.learningScope })
+        return reply({ investigationId: assignment.investigationId, questionId: input.questionId, question: guidedQuestion(input.questionId),
+          readTicket, learningScope: operator.learningScope })
       }
       if (input.learningScope !== undefined && input.learningScope !== operator.learningScope) return reply({ error: 'Operator session changed.' }, 409)
       if (operator.preview) return reply({ error: 'The local preview stays in RUNOPS.' }, 409)

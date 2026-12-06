@@ -1,0 +1,29 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Private RUNOPS investigation receipts and operator assignments.
+Parameters:
+  CaseTableName:
+    Type: String
+    AllowedPattern: 'runops-private-[A-Za-z0-9_.-]{1,80}'
+Resources:
+  Investigations:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Ref CaseTableName
+      BillingMode: PAY_PER_REQUEST
+      DeletionProtectionEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      AttributeDefinitions:
+        - {AttributeName: caseKey, AttributeType: S}
+        - {AttributeName: recordKey, AttributeType: S}
+      KeySchema:
+        - {AttributeName: caseKey, KeyType: HASH}
+        - {AttributeName: recordKey, KeyType: RANGE}
+      Tags:
+        - {Key: Project, Value: RUNOPS}
+        - {Key: Environment, Value: showcase-private}
+Outputs:
+  CaseTableName:
+    Value: !Ref Investigations
