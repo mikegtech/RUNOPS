@@ -34,9 +34,16 @@ async function resources(page, expected, label) {
   assert.deepEqual(await help(page).locator('.resource-card:visible h4').allTextContents(), expected)
 }
 
-function sessionState(page) {
-  return page.evaluate(() => JSON.stringify(Object.keys(localStorage).filter(key => key.startsWith('runops.v1.simulation:'))
-    .map(key => localStorage.getItem(key))))
+async function caseRows(page, returnHeading) {
+  const previous = await page.evaluate(() => location.hash)
+  await page.evaluate(() => { location.hash = '/investigations' })
+  await page.getByRole('heading', { name: 'Investigations', exact: true, level: 1 }).waitFor()
+  await page.getByRole('combobox', { name: 'Investigation status' }).selectOption('All investigations')
+  const rows = await page.locator('main .desktoplist tbody tr:visible, main .mobilelist .recordrow:visible').allTextContents()
+  assert.ok(rows.length > 0)
+  await page.evaluate(hash => { location.hash = hash }, previous)
+  await page.getByRole('heading', { name: returnHeading, exact: true, level: 1 }).waitFor()
+  return rows
 }
 
 try {
@@ -56,6 +63,7 @@ try {
     })
     page.on('pageerror', error => unexpected.push(error.message))
     await visit(page, '/#/agents', 'Agent fleet')
+    const original = await caseRows(page, 'Agent fleet')
     await open(page, mobile)
     await resources(page, ['Agent Registry'], /Agent Fleet/)
     await help(page).getByText(/engineering sessions have separate inventory provenance/).waitFor()
@@ -63,17 +71,15 @@ try {
     await button(help(page), 'Operational assistant').click()
     await button(assistant(page), 'How were these agents discovered?').click()
     await assistant(page).getByText(/Engineering sessions are associated by the application/).waitFor()
-    const original = await sessionState(page)
     const composer = assistant(page).getByRole('textbox', { name: 'Message the RUNOPS Assistant' })
     await composer.fill('How would I investigate a runtime failure?')
     await button(assistant(page), 'Send message').click()
-    assert.equal(await sessionState(page), original, 'generic explanation changed demo state')
     assert.equal(await assistant(page).getByText(/completed a Bedrock Managed Agents session/).count(), 0)
     await composer.fill('Request an investigation')
     await button(assistant(page), 'Send message').click()
     await assistant(page).getByText(/Select the agent or active managed investigation/).waitFor()
-    assert.equal(await sessionState(page), original, 'unscoped request selected a default agent')
     await button(assistant(page), 'Close assistant').click()
+    assert.deepEqual(await caseRows(page, 'Agent fleet'), original, 'explanation or unscoped request changed the case history')
 
     await visit(page, '/#/agents/AG-002', 'RUNOPS Supervisor')
     await open(page, mobile)
@@ -129,13 +135,13 @@ try {
     await close(page)
 
     await visit(page, '/demo/incident', 'Runtime probe failures')
-    const beforeCase = await sessionState(page)
+    const beforeCase = await caseRows(page, 'Runtime probe failures')
     await button(page, 'Ask assistant').click()
     await composer.fill('Summarize this investigation')
     await button(assistant(page), 'Send message').click()
     await assistant(page).getByText(/Runtime probe failures uses Bedrock Managed Agents/).waitFor()
-    assert.equal(await sessionState(page), beforeCase, 'summarizing a case collected new evidence')
     await button(assistant(page), 'Close assistant').click()
+    assert.deepEqual(await caseRows(page, 'Runtime probe failures'), beforeCase, 'summarizing a case changed the case history')
     await page.getByRole('button', { name: /Registry snapshot/ }).click()
     await button(page.getByRole('dialog', { name: 'Registry snapshot', exact: true }), 'Help with this record').click()
     await resources(page, ['Agent Registry'], /Registry snapshot/)

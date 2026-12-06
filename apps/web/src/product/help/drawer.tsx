@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
-import { Box, Badge, Button, Facts, IconButton } from '../components'
+import { Box, Badge, Button, Facts, IconButton, useProduct } from '../components'
 import { Icon } from '../icons'
 import type { ProductLocation } from '../routes'
 import { catalog, downloadCatalog, getIntegration, type IntegrationId } from './catalog'
@@ -30,7 +30,10 @@ interface Props {
 }
 
 export function ResourceLink({ title, url, description, className = 'resource-link' }: Citation & { description?: string; className?: string }) {
-  return <a className={className} href={url} target="_blank" rel="noopener noreferrer" aria-label={title + ' (opens in a new tab)'}>
+  const { mode } = useProduct()
+  const newTab = mode === 'operator'
+  return <a className={className} href={url} target={newTab ? '_blank' : '_self'} rel="noopener noreferrer"
+    aria-label={newTab ? title + ' (opens in a new tab)' : title}>
     <span>{title}{description && <small>{description}</small>}</span><Icon name="external" size={14} />
   </a>
 }
@@ -54,6 +57,7 @@ export function HelpDrawer({ element, context, selection, select, visible, close
   const { tab, service } = selection
   const [expanded, setExpanded] = useState(false)
   const [threads, setThreads] = useState<Record<string, Conversation>>({})
+  const [notes, setNotes] = useState<string[]>([])
   const closeButton = useRef<HTMLButtonElement>(null)
   const panel = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
@@ -160,7 +164,8 @@ export function HelpDrawer({ element, context, selection, select, visible, close
               key={question.text} onClick={() => send(question.text, question.integration)}>
               {question.text}<Icon name="chev" size={14} />
             </button>)}</div>}
-        </> : tab === 'general' ? <GeneralHelp context={context} tour={tour} walkthrough={walkthrough} notify={notify} />
+        </> : tab === 'general' ? <GeneralHelp context={context} tour={tour} walkthrough={walkthrough} notify={notify} notes={notes}
+          saveNote={note => setNotes(previous => [...previous, note].slice(-20))} />
           : tab === 'maturity' ? <>
             <button type="button" className="help-back" onClick={goBack}><Icon name="back" size={15} />Contextual resources</button>
             <div className="help-sectionhead"><h3>Evidence before confidence.</h3></div>
@@ -265,15 +270,9 @@ function ServiceGuide({ id, records, back, ask }: { id: IntegrationId; records: 
   </>
 }
 
-function GeneralHelp({ context, tour, walkthrough, notify }: Pick<Props, 'tour' | 'walkthrough' | 'notify'> & { context: HelpContext }) {
-  const key = 'runops.v1.review-notes:' + context.workspace + ' / ' + context.environment
-  const [notes, setNotes] = useState<string[]>(() => {
-    if (context.mode !== 'showcase') return []
-    try {
-      const raw: unknown = JSON.parse(localStorage.getItem(key) ?? '[]')
-      return Array.isArray(raw) ? raw.filter((note): note is string => typeof note === 'string').slice(-20) : []
-    } catch { return [] }
-  })
+function GeneralHelp({ context, tour, walkthrough, notify, notes, saveNote }: Pick<Props, 'tour' | 'walkthrough' | 'notify'> & {
+  context: HelpContext; notes: string[]; saveNote(note: string): void
+}) {
   const [draft, setDraft] = useState('')
   const stops: Array<[string, HelpTourStop]> = [
     ['Agent Fleet', { route: { section: 'agents' } }],
@@ -284,7 +283,7 @@ function GeneralHelp({ context, tour, walkthrough, notify }: Pick<Props, 'tour' 
   if (context.mode === 'showcase') stops.splice(1, 0, ['RUNOPS Supervisor', { route: { section: 'agents', record: 'AG-002' } }])
   return <>
     <div className="help-sectionhead"><div><span className="eyebrow">RUNOPS V1.1.1</span><h3>Help, walkthroughs &amp; feedback</h3></div></div>
-    <p className="help-copy">Help follows your workspace and selected record. External resources open in a new tab.</p>
+    <p className="help-copy">Help follows your workspace and selected record. External resources open {context.mode === 'showcase' ? 'in this tab' : 'in a new tab'}.</p>
     <div className="help-shortcuts"><span><kbd>Ctrl / ⌘ K</kbd>Search workspace</span><span><kbd>?</kbd>Contextual help</span><span><kbd>Esc</kbd>Close drawer</span></div>
     <section className="general-block"><h4>Explore contextual help</h4><p>Each stop opens learning resources for that context.</p>
       {stops.map(([name, stop], index) => <button className="help-tour-stop" type="button" onClick={() => tour(stop)} key={name}>
@@ -295,16 +294,12 @@ function GeneralHelp({ context, tour, walkthrough, notify }: Pick<Props, 'tour' 
     <section className="general-block"><h4>Build with RUNOPS</h4><ResourceLink title="Public RUNOPS repository" url={catalog.repository} />
       <ResourceLink title="RUNOPS architecture" url={catalog.references.architecture} /><ResourceLink title="Integration contract" url={catalog.references.contract} />
       <Button icon="document" variant="sm" onClick={downloadCatalog}>Download resource catalog</Button></section>
-    <section className="general-block"><h4>Local feedback</h4><p>Notes stay {context.mode === 'showcase' ? 'in this browser and workspace' : 'in this signed-in session'}. No feedback is submitted to a remote service.</p>
+    <section className="general-block"><h4>Local feedback</h4><p>Notes stay {context.mode === 'showcase' ? 'in this page until it reloads' : 'in this signed-in page'}. No feedback is submitted to a remote service.</p>
       <form className="stack" onSubmit={event => {
         event.preventDefault()
         if (!draft.trim()) return
-        const next = [...notes, draft.trim()].slice(-20)
-        setNotes(next)
+        saveNote(draft.trim())
         setDraft('')
-        if (context.mode === 'showcase') {
-          try { localStorage.setItem(key, JSON.stringify(next)) } catch { /* Session-only fallback. */ }
-        }
         notify('Local review note saved.')
       }}><label htmlFor="review-note">Review note</label><textarea id="review-note" rows={3} maxLength={1200} required
         placeholder="What would improve this experience?" value={draft} onChange={event => setDraft(event.currentTarget.value)} />

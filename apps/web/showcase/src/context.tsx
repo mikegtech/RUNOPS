@@ -2,11 +2,12 @@ import { createContext, useContext, type ReactNode } from 'react'
 import { destinations, type ProductLocation } from '../../src/product/routes'
 import { agents, appNames, documents } from './fixtures'
 import type { Simulation } from './model'
-import { agentById, newSimulation } from './simulation'
+import { agentById, type runSimulationCommand, type SimulationCommand } from './simulation'
 
 export interface DemoContext {
   state: Simulation
-  setState(state: Simulation): void
+  incidentHref: string
+  run(command: SimulationCommand): ReturnType<typeof runSimulationCommand>
   reset(): void
 }
 
@@ -20,16 +21,6 @@ export function useDemo() {
   const demo = useContext(context)
   if (!demo) throw new Error('Simulation context missing.')
   return demo
-}
-
-export function loadSimulation(scope: string): Simulation {
-  try {
-    const value = JSON.parse(localStorage.getItem('runops.v1.simulation:' + scope) ?? 'null')
-    if (value && Number.isInteger(value.clock) && Array.isArray(value.investigations) && Array.isArray(value.approvals)
-      && Array.isArray(value.work) && Array.isArray(value.evidence) && Array.isArray(value.denials)
-      && value.statuses && value.effects) return value
-  } catch { /* A fresh browser demonstration is available. */ }
-  return newSimulation(scope)
 }
 
 export function recordName(location: ProductLocation, state: Simulation) {

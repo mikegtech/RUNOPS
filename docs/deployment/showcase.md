@@ -47,6 +47,14 @@ The evidence manifest is an array with `id`, `title`, `classification` and `sour
 
 The browser uses stable `data-showcase-*` attributes. Provide `menu`, `incident-link`, `investigation`, `run`, `result`, `assistant-open`, `assistant`, `assistant-preset`, `assistant-reply` and `assistant-close` on the corresponding controls and panels. A credential-free Playwright run covers the same journey in desktop and 390-pixel mobile viewports. It checks nested refresh, JavaScript and CSS loads, layout overflow, and unexpected browser requests.
 
+## Demo user
+
+Initialize a labeled **Demo user** from synthetic fixtures in the public bundle. Preserve demo preferences and simulated records across a full reload under the [public document sandbox](private-workspace.md#public-document-isolation). Keep workforce sessions, Quick credentials and private case data outside saved demo state. The memory-only build in PR #24 at `9bea247` resets on reload and is superseded for shared edge cutover.
+
+The demo user has no workforce session, registered Quick identity, private case grants, or connector entitlements. Public requests are credential-free and limited to the published static documents and assets. Keep the public bundle free of sign-in and embed code and apply the same boundary to every synthetic case and assistant action.
+
+For edge qualification, run the exact public artifact at desktop and 390-pixel widths. Change a demo preference, finish a synthetic investigation, and reload. Verify the preference and simulated result are restored under the candidate policy. Repeat the isolation checks in a browser profile with an active workforce session. Verify that the public page cannot read private responses or start private actions and that `/workspace/` requires workforce authorization. Check the catalog download, Help links and missing-asset `404` as part of the same qualification.
+
 ## Publication and rollback
 
 The build job checks the artifact paths, provenance, evidence classification and sensitive markers, tests the built site in a clean browser, and computes a SHA-256 digest over the archive. The deployment job checks the digest and commit again, archives the exact bytes privately, then uploads immutable assets before publishing the route documents. GitHub workflow concurrency serializes main runs and the publisher checks main ancestry, intervening deployment-path changes, run ordering and object preconditions. Previously published assets remain available. A failed verification restores the prior public entry points. If the first release fails, any entry points it replaced show an unavailable state until a verified release succeeds.

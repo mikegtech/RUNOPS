@@ -1,0 +1,9 @@
+[
+  {"ParameterKey": "CertificateArn", "UsePreviousValue": true},
+  {"ParameterKey": "GitHubOidcSubject", "UsePreviousValue": true},
+  {"ParameterKey": "PrivateWorkspaceOrigin", "ParameterValue": "<approved-function-url-hostname>"},
+  {"ParameterKey": "PrivateWorkspaceFunctionName", "ParameterValue": "<approved-function-name>"},
+  {"ParameterKey": "PrivateWorkspaceAlias", "ParameterValue": "<approved-function-alias>"},
+  {"ParameterKey": "PrivateWorkspaceCookies", "ParameterValue": "<approved-session-and-transaction-cookie-names>"},
+  {"ParameterKey": "PublicSandboxAccepted", "ParameterValue": "false"}
+]

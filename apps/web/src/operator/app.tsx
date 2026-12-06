@@ -10,7 +10,7 @@ import { destinationName, isDestination, routePath, type ProductLocation } from 
 import { ProductShell } from '../product/shell'
 import { quickContentObservation, type Qualification } from '../product/help/qualification'
 import { QuickAssistant } from './quick-assistant'
-import { beginHostedSignIn, experienceRequest, notifyOperatorSessionChange, operatorBase, operatorPath, operatorSessionSignal, updateOperatorSession } from './session'
+import { beginHostedSignIn, experienceRequest, notifyOperatorSessionChange, operatorBase, operatorPath, updateOperatorSession, watchOperatorSessionChanges } from './session'
 import { OperatorPages } from './pages'
 
 function pathLocation(path: string): ProductLocation | undefined {
@@ -73,18 +73,7 @@ export function OperatorApp() {
     setAuthEpoch(previous => previous + 1)
   }, [])
 
-  useEffect(() => {
-    const invalidate = (event: StorageEvent) => {
-      if (event.key === operatorSessionSignal) invalidateSession()
-    }
-    const restore = (event: PageTransitionEvent) => { if (event.persisted) invalidateSession() }
-    window.addEventListener('storage', invalidate)
-    window.addEventListener('pageshow', restore)
-    return () => {
-      window.removeEventListener('storage', invalidate)
-      window.removeEventListener('pageshow', restore)
-    }
-  }, [invalidateSession])
+  useEffect(() => watchOperatorSessionChanges(invalidateSession), [invalidateSession])
 
   useEffect(() => {
     const controller = new AbortController()
