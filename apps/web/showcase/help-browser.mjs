@@ -96,7 +96,10 @@ async function runJourney(page, width, name, requests) {
   const reply = drawer(page).locator('.knowledge-message').filter({ hasText: 'AWS Knowledge · illustrative response' })
   assert.match(await reply.innerText(), /registered Quick user/)
   assert.ok((await reply.getByRole('link').count()) >= 2)
-  for (const link of await reply.getByRole('link').all()) assert.equal(await link.getAttribute('rel'), 'noopener noreferrer')
+  for (const link of await reply.getByRole('link').all()) {
+    assert.equal(await link.getAttribute('rel'), 'noopener noreferrer')
+    assert.equal(await link.getAttribute('target'), '_self')
+  }
   await knowledgeInput(page).fill('Draft reserved for Quick')
   await button(drawer(page), 'Operational assistant').click()
   await assistant(page).waitFor()

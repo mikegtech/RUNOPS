@@ -11,7 +11,7 @@ import { agents, documents } from './fixtures'
 import { useEnforcement } from './governance'
 import { ShowEvidence } from './records'
 import { evidenceChannel } from './screen-context'
-import { agentById, collectInvestigation, pendingApprovals, statusOf } from './simulation'
+import { agentById, pendingApprovals, statusOf } from './simulation'
 
 type ReplyAction =
   | { kind: 'route'; label: string; section: Destination; record?: string }
@@ -21,7 +21,7 @@ const route = (label: string, section: Destination, record?: string): ReplyActio
 const receipt = (id: string): ReplyAction => ({ kind: 'evidence', label: id, value: id })
 
 export function DemoAssistant({ context, visible, requestedPrompt }: AssistantContentProps) {
-  const { state, setState } = useDemo()
+  const { state, run } = useDemo()
   const { go, dialog } = useProduct()
   const enforce = useEnforcement()
   const [chats, setChats] = useState<Record<string, Message[]>>({})
@@ -49,8 +49,8 @@ export function DemoAssistant({ context, visible, requestedPrompt }: AssistantCo
         text: 'Select the agent or active managed investigation before requesting synthetic evidence collection.',
         actions: [route('Choose an agent', 'agents')],
       }
-      const result = collectInvestigation(state, target.id)
-      if (result.state !== state) setState(result.state)
+      const result = run(['collect', target.id])
+      if (result.message) return { text: result.message }
       const view = result.state.investigations.find(row => row.id === result.id)
       if (view) return {
         text: `The simulated Run Team Supervisor recorded scoped evidence for ${target.name}. ${view.next}`,
@@ -62,7 +62,7 @@ export function DemoAssistant({ context, visible, requestedPrompt }: AssistantCo
       actions: target ? [{ kind: 'deny', label: 'Test independent enforcement', value: target.id, challenge: 4 }] : undefined,
     }
     if (context.subsection === 'appearance' || intent === 'appearance') return {
-      text: 'Light and dark themes are saved for this browser. Appearance does not change workspace access or AWS settings.',
+      text: 'Light and dark themes are saved in the demo URL. Appearance does not change workspace access or AWS settings.',
     }
     if (context.integration) return {
       text: getIntegration(context.integration).why + ' Use its qualification guide for the evidence and scope.',
